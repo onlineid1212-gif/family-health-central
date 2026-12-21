@@ -1,0 +1,31 @@
+services:
+  family-health-central:
+    image: ghcr.io/onlineid1212-gif/family-health-central:latest
+    build: .
+    container_name: family-health-central
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./data:/app/data
+    environment:
+      PORT: "8090"
+      DATA_DIR: /app/data
+      TZ: Asia/Kolkata
+      SECRET_KEY: ${SECRET_KEY:-change-me-long-random}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    restart: unless-stopped
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: family-health-central
+  author: onlineid1212-gif
+  category: Health
+  description:
+    en_us: Family Health Central - lab reports with OCR, medicines, vitals, reminders and pet health for the whole family. Data stays on your own server.
+  title:
+    en_us: Family Health Central
+  port_map: "8090"
+  scheme: http
+  index: /

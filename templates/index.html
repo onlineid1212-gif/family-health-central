@@ -1,0 +1,2095 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<title>Family Health Central</title>
+<style>
+:root{
+  --teal:#0f766e; --teal-dark:#115e59; --teal-soft:#ccfbf1; --teal-bg:#f0fdfa;
+  --bg:#f3f6f5; --card:#ffffff; --text:#14201e; --muted:#64748b; --line:#e2e8f0;
+  --red:#dc2626; --red-bg:#fef2f2; --amber:#b45309; --amber-bg:#fffbeb;
+  --green:#15803d; --green-bg:#f0fdf4; --shadow:0 1px 3px rgba(15,40,38,.08),0 4px 14px rgba(15,40,38,.05);
+  --radius:16px; --nav-h:68px; --font:16px;
+}
+html.dark{
+  --bg:#0c1211; --card:#17201e; --text:#e6f0ee; --muted:#94a8a3; --line:#26332f;
+  --teal-soft:#134e4a; --teal-bg:#10201d; --red-bg:#2a1414; --amber-bg:#2a2010; --green-bg:#12241a;
+  --shadow:0 1px 3px rgba(0,0,0,.4);
+}
+html.elder{ --font:20px; }
+*{box-sizing:border-box}
+html{font-size:var(--font)}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans",Arial,sans-serif;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+a{color:var(--teal);text-decoration:none}
+button{font:inherit;cursor:pointer}
+input,select,textarea{font:inherit;color:var(--text);background:var(--card);border:1.5px solid var(--line);border-radius:10px;padding:.6rem .75rem;width:100%}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--teal);outline-offset:1px;border-color:var(--teal)}
+label{font-size:.82rem;font-weight:600;color:var(--muted);display:block;margin:.7rem 0 .3rem}
+h1{font-size:1.45rem;margin:.2rem 0 .6rem} h2{font-size:1.12rem;margin:1.1rem 0 .55rem} h3{font-size:1rem;margin:.9rem 0 .45rem}
+.small{font-size:.82rem;color:var(--muted)} .muted{color:var(--muted)} .b{font-weight:700}
+.big-num{font-size:1.7rem;font-weight:800;line-height:1.1;letter-spacing:-.02em}
+html.elder .big-num{font-size:2.2rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem;box-shadow:var(--shadow);margin-bottom:.85rem}
+.card.tap{cursor:pointer} .card.tap:active{transform:scale(.995)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:.4rem;background:var(--teal);color:#fff;border:none;border-radius:12px;padding:.65rem 1.1rem;font-weight:700;min-height:46px}
+.btn:hover{background:var(--teal-dark)} .btn:disabled{opacity:.55;cursor:wait}
+.btn.ghost{background:var(--teal-bg);color:var(--teal);border:1.5px solid var(--teal-soft)}
+.btn.plain{background:transparent;color:var(--muted);border:1.5px solid var(--line)}
+.btn.danger{background:var(--red)} .btn.sm{padding:.38rem .75rem;min-height:36px;font-size:.88rem;border-radius:9px}
+.btn.block{width:100%}
+html.elder .btn{min-height:60px;font-size:1.05rem;padding:.8rem 1.3rem}
+html.elder .btn.sm{min-height:50px}
+.chip{display:inline-flex;align-items:center;gap:.3rem;background:var(--teal-bg);color:var(--teal-dark);border:1px solid var(--teal-soft);border-radius:999px;padding:.22rem .65rem;font-size:.8rem;font-weight:600;margin:.12rem .15rem .12rem 0}
+html.dark .chip{color:var(--teal-soft)}
+.chip.red{background:var(--red-bg);color:var(--red);border-color:#fecaca}
+.chip.amber{background:var(--amber-bg);color:var(--amber);border-color:#fde68a}
+.chip.green{background:var(--green-bg);color:var(--green);border-color:#bbf7d0}
+.chip.grey{background:var(--bg);color:var(--muted);border-color:var(--line)}
+.chip.tap{cursor:pointer} .chip.on{background:var(--teal);color:#fff;border-color:var(--teal)}
+.row{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+.row.between{justify-content:space-between}
+.grow{flex:1;min-width:0}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:.7rem}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:.7rem}
+@media(max-width:560px){.grid3{grid-template-columns:1fr 1fr}}
+table{width:100%;border-collapse:collapse;font-size:.92rem}
+th{text-align:left;color:var(--muted);font-size:.76rem;text-transform:uppercase;letter-spacing:.04em;padding:.45rem .4rem;border-bottom:2px solid var(--line)}
+td{padding:.5rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}
+tr.abn td{background:var(--red-bg)}
+.flag-H,.flag-L{color:var(--red);font-weight:800}
+.scroll-x{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.avatar{width:52px;height:52px;border-radius:50%;background:var(--teal-soft);color:var(--teal-dark);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:1.2rem;flex:none}
+html.dark .avatar{color:var(--teal-soft)}
+.avatar.pet{background:#fef3c7;color:#92400e}
+.alert{border-radius:12px;padding:.75rem .9rem;margin-bottom:.6rem;border:1px solid;font-weight:600}
+.alert.red{background:var(--red-bg);color:var(--red);border-color:#fecaca}
+.alert.amber{background:var(--amber-bg);color:var(--amber);border-color:#fde68a}
+.alert.info{background:var(--teal-bg);color:var(--teal-dark);border-color:var(--teal-soft)}
+html.dark .alert.info{color:var(--teal-soft)}
+.empty{text-align:center;color:var(--muted);padding:1.6rem 1rem}
+.empty .ico{font-size:2.2rem;display:block;margin-bottom:.4rem}
+.spinner{width:42px;height:42px;border:4px solid var(--teal-soft);border-top-color:var(--teal);border-radius:50%;margin:1.2rem auto;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.progress{height:10px;background:var(--line);border-radius:99px;overflow:hidden}
+.progress>div{height:100%;background:var(--teal);border-radius:99px;transition:width .4s}
+/* Layout */
+#shell{display:flex;min-height:100dvh}
+#sidebar{display:none}
+#main{flex:1;min-width:0;padding:1rem 1rem calc(var(--nav-h) + 1.2rem);max-width:980px;margin:0 auto;width:100%}
+#topbar{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.2rem 0 .8rem}
+#topbar .brand{font-weight:800;font-size:1.08rem;color:var(--teal-dark)}
+html.dark #topbar .brand{color:var(--teal-soft)}
+.icon-btn{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;width:46px;height:46px;font-size:1.25rem;display:inline-flex;align-items:center;justify-content:center;color:var(--text)}
+.badge-dot{position:absolute;top:-6px;right:-6px;background:var(--red);color:#fff;border-radius:99px;font-size:.68rem;font-weight:800;min-width:20px;height:20px;display:flex;align-items:center;justify-content:center;padding:0 5px}
+#bottomnav{position:fixed;left:0;right:0;bottom:0;height:calc(var(--nav-h) + env(safe-area-inset-bottom));padding-bottom:env(safe-area-inset-bottom);background:var(--card);border-top:1px solid var(--line);display:flex;z-index:50}
+#bottomnav button{flex:1;background:none;border:none;color:var(--muted);font-size:.72rem;font-weight:600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;position:relative}
+#bottomnav button .ico{font-size:1.35rem;line-height:1}
+#bottomnav button.on{color:var(--teal)}
+@media(min-width:900px){
+  #bottomnav{display:none}
+  #main{padding:1.4rem 2rem 3rem}
+  #sidebar{display:flex;flex-direction:column;width:232px;flex:none;background:var(--card);border-right:1px solid var(--line);padding:1.2rem .9rem;position:sticky;top:0;height:100dvh}
+  #sidebar .brand{font-weight:800;font-size:1.15rem;color:var(--teal-dark);margin:.2rem .5rem 1.2rem;line-height:1.25}
+  html.dark #sidebar .brand{color:var(--teal-soft)}
+  #sidebar button{display:flex;align-items:center;gap:.65rem;background:none;border:none;border-radius:12px;padding:.7rem .8rem;font-weight:600;color:var(--muted);text-align:left;width:100%;position:relative}
+  #sidebar button.on{background:var(--teal-bg);color:var(--teal-dark)}
+  html.dark #sidebar button.on{color:var(--teal-soft)}
+  #sidebar .spacer{flex:1}
+  .member-grid{display:grid;grid-template-columns:1fr 1fr;gap:.85rem}
+  .member-grid .card{margin-bottom:0}
+}
+/* Tabs */
+.tabs{display:flex;gap:.35rem;overflow-x:auto;padding:.2rem 0 .7rem;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+.tabs button{flex:none;background:var(--card);border:1.5px solid var(--line);color:var(--muted);border-radius:999px;padding:.45rem .95rem;font-weight:700;font-size:.9rem}
+.tabs button.on{background:var(--teal);border-color:var(--teal);color:#fff}
+html.elder .tabs button{padding:.7rem 1.2rem;font-size:1rem}
+/* Modal / toast */
+#modal-wrap{position:fixed;inset:0;background:rgba(8,20,18,.55);z-index:100;display:none;align-items:flex-end;justify-content:center}
+#modal-wrap.open{display:flex}
+#modal{background:var(--card);width:100%;max-width:640px;max-height:92dvh;overflow-y:auto;border-radius:20px 20px 0 0;padding:1.2rem 1.1rem calc(1.2rem + env(safe-area-inset-bottom))}
+@media(min-width:700px){#modal-wrap{align-items:center}#modal{border-radius:20px}}
+#modal.wide{max-width:860px}
+.modal-head{display:flex;justify-content:space-between;align-items:center;gap:.6rem;margin-bottom:.4rem}
+.modal-head h2{margin:0}
+#toasts{position:fixed;bottom:calc(var(--nav-h) + 14px);left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:.5rem;width:min(92vw,440px)}
+@media(min-width:900px){#toasts{bottom:22px}}
+.toast{background:#12312d;color:#ecfdf5;border-radius:12px;padding:.8rem 1rem;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.25);animation:tin .25s ease}
+.toast.err{background:#7f1d1d;color:#fef2f2}
+@keyframes tin{from{opacity:0;transform:translateY(8px)}to{opacity:1}}
+/* Auth */
+.auth-wrap{max-width:430px;margin:6dvh auto 0;padding:0 1rem}
+.auth-logo{text-align:center;font-size:3rem}
+.auth-wrap h1{text-align:center}
+.switch{position:relative;width:54px;height:30px;flex:none}
+.switch input{opacity:0;width:0;height:0;position:absolute}
+.switch .track{position:absolute;inset:0;background:var(--line);border-radius:99px;transition:.2s;cursor:pointer}
+.switch .track:before{content:"";position:absolute;width:24px;height:24px;border-radius:50%;background:#fff;top:3px;left:3px;transition:.2s;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.switch input:checked + .track{background:var(--teal)}
+.switch input:checked + .track:before{transform:translateX(24px)}
+.setting-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.85rem 0;border-bottom:1px solid var(--line)}
+.setting-row:last-child{border-bottom:none}
+.review-row td input{padding:.4rem .45rem;border-radius:8px}
+.review-row.lowconf td{background:var(--amber-bg)}
+.search-results .res{display:flex;justify-content:space-between;gap:.6rem;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:.75rem .9rem;margin-bottom:.5rem;color:var(--text)}
+.search-results .res:hover{border-color:var(--teal)}
+.timeline{border-left:3px solid var(--teal-soft);margin-left:.5rem;padding-left:1.1rem}
+.tl-item{position:relative;padding:.45rem 0}
+.tl-item:before{content:"";position:absolute;left:-1.42rem;top:.85rem;width:11px;height:11px;border-radius:50%;background:var(--teal);border:2px solid var(--card)}
+.dose-done{opacity:.55} .dose-done .dose-name{text-decoration:line-through}
+.elder-home .btn{min-height:76px;font-size:1.15rem;border-radius:18px}
+.kv{display:flex;justify-content:space-between;gap:1rem;padding:.45rem 0;border-bottom:1px solid var(--line)}
+.kv:last-child{border-bottom:none}
+.print-only{display:none}
+@media print{
+  body{background:#fff;color:#000}
+  #sidebar,#bottomnav,#topbar,#toasts,#modal-wrap,.no-print{display:none !important}
+  #main{padding:0;max-width:none}
+  .card{box-shadow:none;border:1px solid #ccc;break-inside:avoid}
+  .print-area{display:block !important}
+  .print-area .card{border:none;padding:0}
+}
+</style>
+</head>
+<body>
+<div id="shell">
+  <nav id="sidebar" aria-label="Main"></nav>
+  <main id="main"><div class="spinner"></div></main>
+</div>
+<nav id="bottomnav" aria-label="Main"></nav>
+<div id="modal-wrap" role="dialog" aria-modal="true"><div id="modal"></div></div>
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+"use strict";
+/* ============================== Helpers ============================== */
+const $=(s,r=document)=>r.querySelector(s);
+const $$=(s,r=document)=>[...r.querySelectorAll(s)];
+const esc=v=>String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const MONTHS=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+function fmtDate(d){
+  if(!d) return "—";
+  const s=String(d).slice(0,10), p=s.split("-");
+  if(p.length!==3) return esc(d);
+  return `${parseInt(p[2],10)} ${MONTHS[parseInt(p[1],10)-1]||""} ${p[0]}`;
+}
+function fmtDateTime(d){
+  if(!d) return "—";
+  const s=String(d).replace("T"," ");
+  const date=fmtDate(s.slice(0,10)), t=s.slice(11,16);
+  return t?`${date}, ${fmtTime(t)}`:date;
+}
+function fmtTime(t){
+  if(!t) return "";
+  const p=String(t).slice(0,5).split(":"); let h=parseInt(p[0],10);
+  if(isNaN(h)) return esc(t);
+  const ap=h>=12?"PM":"AM"; h=h%12||12;
+  return `${h}:${p[1]||"00"} ${ap}`;
+}
+function todayStr(){const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;}
+function nowLocalInput(){const d=new Date();return `${todayStr()}T${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}`;}
+function ageFromDob(dob){
+  if(!dob) return null;
+  const b=new Date(String(dob).slice(0,10)+"T00:00:00"), n=new Date();
+  if(isNaN(b)) return null;
+  let a=n.getFullYear()-b.getFullYear();
+  if(n.getMonth()<b.getMonth()||(n.getMonth()===b.getMonth()&&n.getDate()<b.getDate())) a--;
+  if(a<0) return null;
+  if(a===0){const m=(n.getFullYear()-b.getFullYear())*12+n.getMonth()-b.getMonth();return m<=0?"newborn":m+" mo";}
+  return a+" yrs";
+}
+function initials(name){return String(name||"?").trim().split(/\s+/).slice(0,2).map(w=>w[0].toUpperCase()).join("")||"?";}
+function num(v){if(v==null||v==="")return "—";const n=Number(v);return isNaN(n)?esc(v):(Number.isInteger(n)?String(n):String(Math.round(n*100)/100));}
+function toast(msg,err){
+  const t=document.createElement("div");t.className="toast"+(err?" err":"");t.textContent=msg;
+  $("#toasts").appendChild(t);setTimeout(()=>t.remove(),err?5200:3200);
+}
+async function api(path,opts={}){
+  const o={headers:{},...opts};
+  if(o.body && !(o.body instanceof FormData)){o.headers["Content-Type"]="application/json";if(typeof o.body!=="string")o.body=JSON.stringify(o.body);}
+  let res;
+  try{res=await fetch(path,o);}catch(e){throw new Error("Cannot reach server. Check Wi-Fi / ZimaOS is on.");}
+  let data=null; const txt=await res.text();
+  try{data=txt?JSON.parse(txt):null;}catch(e){data=null;}
+  if(!res.ok){
+    if(res.status===401 && state.user){state.user=null;render();}
+    throw new Error((data&&data.error)||("Request failed ("+res.status+")"));
+  }
+  return data;
+}
+function busy(btn,on,label){
+  if(!btn)return;
+  if(on){btn.dataset.old=btn.innerHTML;btn.disabled=true;btn.textContent=label||"Please wait…";}
+  else{btn.disabled=false;if(btn.dataset.old)btn.innerHTML=btn.dataset.old;}
+}
+async function guard(fn,btn,label){
+  busy(btn,true,label);
+  try{return await fn();}
+  catch(e){toast(e.message||"Something went wrong",true);throw e;}
+  finally{busy(btn,false);}
+}
+function confirmDlg(title,body,okLabel){
+  return new Promise(resolve=>{
+    openModal(`<div class="modal-head"><h2>${esc(title)}</h2></div>
+      <p>${esc(body)}</p>
+      <div class="row" style="margin-top:1rem">
+        <button class="btn plain grow" id="cf-no">Cancel</button>
+        <button class="btn danger grow" id="cf-yes">${esc(okLabel||"Delete")}</button>
+      </div>`);
+    $("#cf-no").onclick=()=>{closeModal();resolve(false);};
+    $("#cf-yes").onclick=()=>{closeModal();resolve(true);};
+  });
+}
+function openModal(html,wide){
+  const m=$("#modal");m.className=wide?"wide":"";m.innerHTML=html;
+  $("#modal-wrap").classList.add("open");m.scrollTop=0;
+}
+function closeModal(){$("#modal-wrap").classList.remove("open");$("#modal").innerHTML="";}
+$("#modal-wrap").addEventListener("click",e=>{if(e.target.id==="modal-wrap")closeModal();});
+document.addEventListener("keydown",e=>{if(e.key==="Escape")closeModal();});
+function modalHead(title){return `<div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" data-act="close-modal" aria-label="Close">✕</button></div>`;}
+function loadingHTML(msg){return `<div class="card"><div class="spinner"></div><p class="muted" style="text-align:center">${esc(msg||"Loading…")}</p></div>`;}
+function emptyHTML(ico,title,sub){return `<div class="empty"><span class="ico">${ico}</span><div class="b">${esc(title)}</div>${sub?`<div class="small">${esc(sub)}</div>`:""}</div>`;}
+function formData(form){const o={};new FormData(form).forEach((v,k)=>{o[k]=typeof v==="string"?v.trim():v;});return o;}
+function cleanEmpty(o){Object.keys(o).forEach(k=>{if(o[k]==="")o[k]=null;});return o;}
+
+/* ============================== State ============================== */
+const state={
+  user:null, setupNeeded:false, dash:null,
+  route:{name:"home"},           // home|member|pet|pets|reports|vitals|medicines|more|reminders|catalog|members|telegram|print
+  memberTab:"overview", petTab:"overview",
+  cache:{},                       // per-member fetched data
+  review:null,                    // report extraction under review
+  compareSel:[],
+};
+const isAdmin=()=>state.user&&state.user.role==="admin";
+const myMemberId=()=>state.user?state.user.member_id:null;
+function visibleMembers(){return (state.dash&&state.dash.members||[]).filter(m=>!m.archived);}
+function memberById(id){return (state.dash&&state.dash.members||[]).find(m=>String(m.id)===String(id));}
+function petById(id){return (state.dash&&state.dash.pets||[]).find(p=>String(p.id)===String(id));}
+function applyPrefs(){
+  document.documentElement.classList.toggle("dark",localStorage.getItem("fhc-dark")==="1");
+  document.documentElement.classList.toggle("elder",localStorage.getItem("fhc-elder")==="1");
+}
+const elderOn=()=>document.documentElement.classList.contains("elder");
+const darkOn=()=>document.documentElement.classList.contains("dark");
+applyPrefs();
+
+async function loadDashboard(){state.dash=await api("/api/dashboard");}
+async function refreshDash(){try{await loadDashboard();}catch(e){/* keep old */}}
+function invalidate(memberId){if(memberId!=null)delete state.cache["m"+memberId];}
+
+/* ============================== Navigation / router ============================== */
+const NAV=[
+  {name:"home",ico:"🏠",label:"Home"},
+  {name:"reports",ico:"🧪",label:"Reports"},
+  {name:"vitals",ico:"❤️",label:"Vitals"},
+  {name:"medicines",ico:"💊",label:"Medicines"},
+  {name:"more",ico:"☰",label:"More"},
+];
+const NAV_EXTRA=[
+  {name:"reminders",ico:"🔔",label:"Reminders"},
+  {name:"pets",ico:"🐶",label:"Pets"},
+  {name:"catalog",ico:"📚",label:"Medicine Database"},
+];
+function navActive(name){
+  const r=state.route.name;
+  if(name===r) return true;
+  if(r==="member") return name===({reports:"reports",vitals:"vitals",medicines:"medicines"}[state.memberTab]||"home");
+  if(r==="pet") return name==="more";
+  if(["reminders","catalog","members","telegram","pets"].includes(r)) return name==="more";
+  return false;
+}
+function renderNav(){
+  const bell=state.dash?Number(state.dash.bell||0):0;
+  const badge=n=>n==="more"&&bell>0?`<span class="badge-dot">${bell>99?"99+":bell}</span>`:"";
+  $("#bottomnav").innerHTML=state.user?NAV.map(n=>
+    `<button class="${navActive(n.name)?"on":""}" data-act="nav" data-nav="${n.name}"><span class="ico">${n.ico}</span>${n.label}${badge(n.name)}</button>`).join(""):"";
+  $("#sidebar").innerHTML=state.user?`
+    <div class="brand">❤️ Family Health<br>Central</div>
+    ${[...NAV,...NAV_EXTRA].map(n=>`<button class="${navActive(n.name)?"on":""}" data-act="nav" data-nav="${n.name}"><span>${n.ico}</span>${n.label}${n.name==="reminders"&&bell>0?`<span class="badge-dot" style="position:static;margin-left:auto">${bell}</span>`:""}</button>`).join("")}
+    <div class="spacer"></div>
+    <div class="small" style="padding:0 .8rem">${esc(state.user.username)}${isAdmin()?" · Admin":""}</div>
+    <button data-act="logout"><span>🚪</span>Logout</button>`:"";
+  $("#sidebar").style.display=state.user?"":"none";
+  $("#bottomnav").style.display=state.user?"":"none";
+}
+function go(name,extra={}){
+  state.route={name,...extra};
+  window.scrollTo(0,0);
+  render();
+}
+function topbarHTML(title){
+  const bell=state.dash?Number(state.dash.bell||0):0;
+  return `<div id="topbar">
+    <div><div class="brand">❤️ Family Health Central</div>${title?`<div class="small">${esc(title)}</div>`:""}</div>
+    <div class="row">
+      <button class="icon-btn" data-act="toggle-dark" aria-label="Dark mode">${darkOn()?"☀️":"🌙"}</button>
+      <button class="icon-btn" data-act="nav" data-nav="reminders" aria-label="Reminders">🔔${bell>0?`<span class="badge-dot">${bell>99?"99+":bell}</span>`:""}</button>
+    </div></div>`;
+}
+async function render(){
+  renderNav();
+  const main=$("#main");
+  if(state.setupNeeded) return renderSetup(main);
+  if(!state.user) return renderLogin(main);
+  const r=state.route;
+  try{
+    if(r.name==="home") return await renderHome(main);
+    if(r.name==="member") return await renderMember(main,r.memberId);
+    if(r.name==="pet") return await renderPet(main,r.petId);
+    if(r.name==="pets") return await renderPets(main);
+    if(r.name==="reports"||r.name==="vitals"||r.name==="medicines") return await renderShortcut(main,r.name);
+    if(r.name==="reminders") return await renderReminders(main);
+    if(r.name==="catalog") return await renderCatalog(main);
+    if(r.name==="members") return await renderMembersAdmin(main);
+    if(r.name==="more") return renderMore(main);
+    if(r.name==="print") return await renderPrint(main,r);
+    return await renderHome(main);
+  }catch(e){
+    main.innerHTML=topbarHTML()+`<div class="card">${emptyHTML("⚠️","Could not load",e.message)}
+      <button class="btn block" data-act="retry">Try again</button></div>`;
+  }
+}
+
+/* ============================== Auth ============================== */
+function renderSetup(main){
+  main.innerHTML=`<div class="auth-wrap">
+    <div class="auth-logo">❤️</div><h1>Family Health Central</h1>
+    <div class="card">
+      <h2 style="margin-top:0">First-time setup</h2>
+      <p class="muted">Create the admin account for your family. Everything is stored <b>only on your ZimaOS at home</b> — no cloud, no outside account. Keep this password safe; it protects all family health records.</p>
+      <form id="setup-form">
+        <label>Your name (admin)</label><input name="admin_name" required autocomplete="name" placeholder="e.g. Papa">
+        <label>Username</label><input name="username" required autocomplete="username" placeholder="e.g. admin">
+        <label>Password</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
+        <label>Confirm password</label><input name="password2" type="password" required autocomplete="new-password">
+        <div style="height:.9rem"></div>
+        <button class="btn block" type="submit">Create admin account</button>
+      </form>
+    </div>
+    <p class="small" style="text-align:center">Runs on your home network only. Back up regularly from More → Backup.</p>
+  </div>`;
+  $("#setup-form").onsubmit=async e=>{
+    e.preventDefault();const d=formData(e.target);
+    if(d.password!==d.password2) return toast("Passwords do not match",true);
+    await guard(async()=>{
+      await api("/api/setup",{method:"POST",body:{username:d.username,password:d.password,admin_name:d.admin_name}});
+      toast("Admin account created. Please log in.");
+      const s=await api("/api/status");state.setupNeeded=!!s.setup_needed;state.user=s.user||null;
+      if(state.user){await loadDashboard();go("home");}else render();
+    },e.target.querySelector("button"),"Creating…").catch(()=>{});
+  };
+}
+function renderLogin(main){
+  main.innerHTML=`<div class="auth-wrap">
+    <div class="auth-logo">❤️</div><h1>Family Health Central</h1>
+    <div class="card">
+      <h2 style="margin-top:0">Log in</h2>
+      <form id="login-form">
+        <label>Username</label><input name="username" required autocomplete="username">
+        <label>Password</label><input name="password" type="password" required autocomplete="current-password">
+        <div style="height:.9rem"></div>
+        <button class="btn block" type="submit">Log in</button>
+      </form>
+      <p class="small">Each family member can have their own login (admin sets it in More → Family Members). Your records stay on your home ZimaOS.</p>
+    </div></div>`;
+  $("#login-form").onsubmit=async e=>{
+    e.preventDefault();const d=formData(e.target);
+    await guard(async()=>{
+      const r=await api("/api/login",{method:"POST",body:d});
+      state.user=(r&&r.user)||null;
+      if(!state.user){const s=await api("/api/status");state.user=s.user;}
+      await loadDashboard();go("home");
+    },e.target.querySelector("button"),"Logging in…").catch(()=>{});
+  };
+}
+async function doLogout(){
+  try{await api("/api/logout",{method:"POST",body:{}});}catch(e){}
+  state.user=null;state.dash=null;state.cache={};state.route={name:"home"};render();
+}
+
+/* ============================== Home ============================== */
+function alertHTML(a){
+  const lvl=a.level==="red"||a.level==="high"||a.level==="danger"?"red":(a.level==="info"?"info":"amber");
+  const act=a.member_id?`data-act="open-member" data-id="${esc(a.member_id)}" style="cursor:pointer"`:
+            a.pet_id?`data-act="open-pet" data-id="${esc(a.pet_id)}" style="cursor:pointer"`:"";
+  return `<div class="alert ${lvl}" ${act}>${lvl==="red"?"🚨":lvl==="info"?"ℹ️":"⚠️"} ${esc(a.text)}</div>`;
+}
+function memberCardHTML(m){
+  const bp=m.latest_bp, sg=m.latest_sugar;
+  return `<div class="card tap" data-act="open-member" data-id="${esc(m.id)}">
+    <div class="row">
+      <div class="avatar">${esc(initials(m.name))}</div>
+      <div class="grow">
+        <div class="b" style="font-size:1.08rem">${esc(m.name)}</div>
+        <div class="small">${[ageFromDob(m.dob),m.sex,m.blood_group?("Blood "+m.blood_group):null].filter(Boolean).map(esc).join(" · ")||"—"}</div>
+      </div>
+      ${m.abnormal_count>0?`<span class="chip red">${m.abnormal_count} abnormal</span>`:""}
+      ${m.test_due_overdue>0?`<span class="chip amber">${m.test_due_overdue} test overdue</span>`:""}
+    </div>
+    <div class="grid3" style="margin-top:.8rem">
+      <div><div class="small">BP</div><div class="big-num">${bp?`${num(bp.sys)}/${num(bp.dia)}`:"—"}</div>
+        <div class="small">${bp?esc(fmtDate(bp.at)):"No reading"}</div></div>
+      <div><div class="small">Sugar${sg&&sg.type?" ("+esc(sg.type)+")":""}</div><div class="big-num">${sg?num(sg.value):"—"}</div>
+        <div class="small">${sg?esc(fmtDate(sg.at)):"No reading"}</div></div>
+      <div><div class="small">Weight</div><div class="big-num">${m.latest_weight!=null?num(m.latest_weight):"—"}<span class="small"> kg</span></div>
+        <div class="small">${m.medicine_count||0} medicine${m.medicine_count===1?"":"s"} · Report ${m.last_report_date?esc(fmtDate(m.last_report_date)):"—"}</div></div>
+    </div>
+  </div>`;
+}
+function petCardHTML(p){
+  const due=p.next_due;
+  return `<div class="card tap" data-act="open-pet" data-id="${esc(p.id)}">
+    <div class="row">
+      <div class="avatar pet">🐶</div>
+      <div class="grow"><div class="b" style="font-size:1.08rem">${esc(p.name)}</div>
+      <div class="small">${[p.breed,ageFromDob(p.dob),p.weight!=null?num(p.weight)+" kg":null].filter(Boolean).map(esc).join(" · ")||"Pet"}</div></div>
+      ${due?`<span class="chip ${due.overdue?"red":"amber"}">${esc(due.title)} · ${esc(fmtDate(due.date))}${due.overdue?" overdue":""}</span>`:`<span class="chip green">All up to date</span>`}
+    </div></div>`;
+}
+async function renderHome(main){
+  if(!state.dash) await loadDashboard();
+  const d=state.dash, members=visibleMembers(), pets=(d.pets||[]).filter(p=>!p.archived);
+  if(elderOn() && myMemberId()!=null) return renderElderHome(main);
+  const t=d.today||{taken:0,total:0,next_dose:null};
+  const pct=t.total?Math.round(100*t.taken/t.total):0;
+  main.innerHTML=topbarHTML(new Date().toLocaleDateString("en-IN",{weekday:"long",day:"numeric",month:"long",year:"numeric"}))+`
+    ${(d.alerts||[]).map(alertHTML).join("")}
+    <div class="card tap" data-act="nav" data-nav="reminders">
+      <div class="row between"><div class="b">💊 Today's medicines</div>
+      <span class="chip ${t.total&&t.taken>=t.total?"green":""}">${t.taken}/${t.total} taken</span></div>
+      <div class="progress" style="margin:.6rem 0"><div style="width:${pct}%"></div></div>
+      <div class="small">${t.next_dose?`Next: <b>${esc(t.next_dose.member_name)}</b> — ${esc(t.next_dose.medicine)} (${esc(t.next_dose.slot)}${t.next_dose.time?", "+esc(fmtTime(t.next_dose.time)):""})`:(t.total?"All doses done for today 🎉":"No medicines scheduled today")}</div>
+    </div>
+    <div class="grid3">
+      <button class="btn ghost" data-act="quick" data-q="upload">🧪 Upload Report</button>
+      <button class="btn ghost" data-act="quick" data-q="vital">❤️ Add BP / Sugar</button>
+      <button class="btn ghost" data-act="quick" data-q="medicine">💊 Add Medicine</button>
+    </div>
+    <h2>Family</h2>
+    ${members.length?`<div class="member-grid">${members.map(memberCardHTML).join("")}</div>`:
+      `<div class="card">${emptyHTML("👨‍👩‍👧‍👦","No family members yet","Start by adding your family — most homes add 4 members: parents and children. Then upload their first lab report.")}
+       ${isAdmin()?`<button class="btn block" data-act="add-member">＋ Add family member</button>`:`<p class="small" style="text-align:center">Ask the admin to add family members.</p>`}</div>`}
+    <div class="row between"><h2 style="margin-bottom:.55rem">Pets 🐾</h2>
+      <button class="btn ghost sm" data-act="nav" data-nav="pets">All pets</button></div>
+    ${pets.length?pets.map(petCardHTML).join(""):
+      `<div class="card">${emptyHTML("🐶","No pets added","Track vaccinations, deworming, vet visits and weight for your dog.")}
+       <button class="btn ghost block" data-act="add-pet">＋ Add pet</button></div>`}
+  `;
+}
+async function renderElderHome(main){
+  const me=memberById(myMemberId());
+  let doses=[];
+  try{const r=await api("/api/reminders");doses=(r.today||[]).filter(x=>String(x.member_id)===String(myMemberId()));}catch(e){}
+  const pending=doses.filter(x=>x.status!=="taken"&&x.status!=="skipped");
+  main.innerHTML=topbarHTML(me?("Namaste, "+me.name):"")+`
+  <div class="elder-home">
+    <div class="card">
+      <div class="b" style="font-size:1.2rem">💊 My medicines today</div>
+      ${doses.length?doses.map(x=>`
+        <div class="row between ${x.status==="taken"?"dose-done":""}" style="padding:.7rem 0;border-bottom:1px solid var(--line)">
+          <div class="grow"><div class="b dose-name" style="font-size:1.15rem">${esc(x.medicine)} ${esc(x.strength||"")}</div>
+          <div class="small">${esc(x.slot)}${x.time?" · "+esc(fmtTime(x.time)):""}${x.food?" · "+esc(x.food):""}</div></div>
+          ${x.status==="taken"?`<span class="chip green">✓ Taken</span>`:
+            `<button class="btn" data-act="dose" data-mid="${esc(x.medicine_id)}" data-slot="${esc(x.slot)}" data-action="taken">✓ Taken</button>`}
+        </div>`).join(""):`<p class="muted">No medicines scheduled today.</p>`}
+      ${pending.length===0&&doses.length?`<p class="b" style="color:var(--green)">All done for today 🎉</p>`:""}
+    </div>
+    <div class="grid2">
+      <button class="btn" data-act="open-member-tab" data-id="${esc(myMemberId())}" data-tab="reports">🧪 My Reports</button>
+      <button class="btn" data-act="open-member-tab" data-id="${esc(myMemberId())}" data-tab="vitals">❤️ Add BP / Sugar</button>
+      <button class="btn ghost" data-act="emergency" data-id="${esc(myMemberId())}">🆘 Emergency Card</button>
+      <button class="btn ghost" data-act="open-member" data-id="${esc(myMemberId())}">👤 My Profile</button>
+    </div>
+    <p class="small" style="text-align:center;margin-top:1rem">Need help? Ask a family member, or turn off Elder Mode in More.</p>
+  </div>`;
+}
+async function renderShortcut(main,name){
+  if(!state.dash) await loadDashboard();
+  const members=visibleMembers();
+  const titles={reports:"🧪 Reports — choose a member",vitals:"❤️ Vitals — choose a member",medicines:"💊 Medicines — choose a member"};
+  if(members.length===1){state.memberTab=name;state.route={name:"member",memberId:members[0].id};return renderMember(main,members[0].id);}
+  main.innerHTML=topbarHTML()+`<h1>${titles[name]}</h1>`+
+    (members.length?members.map(m=>`<div class="card tap" data-act="open-member-tab" data-id="${esc(m.id)}" data-tab="${name}">
+      <div class="row"><div class="avatar">${esc(initials(m.name))}</div>
+      <div class="grow"><div class="b">${esc(m.name)}</div><div class="small">${esc(ageFromDob(m.dob)||"")}</div></div><span>›</span></div></div>`).join("")
+      :`<div class="card">${emptyHTML("👨‍👩‍👧‍👦","No family members yet","Add family members first from Home or More.")}</div>`);
+}
+function pickMemberThen(title,cb){
+  const members=visibleMembers();
+  if(!members.length){toast("Add a family member first",true);return;}
+  if(members.length===1){cb(members[0].id);return;}
+  openModal(modalHead(title)+members.map(m=>`<button class="btn ghost block" style="margin-bottom:.55rem" data-pick="${esc(m.id)}">${esc(m.name)}</button>`).join(""));
+  $$("[data-pick]").forEach(b=>b.onclick=()=>{closeModal();cb(b.dataset.pick);});
+}
+
+/* ============================== Member ============================== */
+const MEMBER_TABS=[
+  ["overview","Overview"],["reports","Reports"],["vitals","Vitals"],["medicines","Medicines"],
+  ["visits","Visits"],["timeline","Timeline"],["documents","Documents"],["more","More"],
+];
+async function memberData(id){
+  const key="m"+id;
+  if(state.cache[key]) return state.cache[key];
+  const [reports,vitals,medicines,visits,testDues,parameters]=await Promise.all([
+    api(`/api/members/${id}/reports`).catch(()=>[]),
+    api(`/api/members/${id}/vitals`).catch(()=>({vitals:[],averages:{}})),
+    api(`/api/members/${id}/medicines`).catch(()=>[]),
+    api(`/api/members/${id}/visits`).catch(()=>[]),
+    api(`/api/members/${id}/test-dues`).catch(()=>[]),
+    api(`/api/members/${id}/parameters`).catch(()=>[]),
+  ]);
+  const unwrap=(v,k)=>Array.isArray(v)?v:((v&&v[k])||[]);
+  const data={reports:unwrap(reports,"reports"),vitals:vitals||{vitals:[],averages:{}},
+    medicines:unwrap(medicines,"medicines"),visits:unwrap(visits,"visits"),
+    testDues:unwrap(testDues,"test_dues"),parameters:unwrap(parameters,"parameters")};
+  state.cache[key]=data;return data;
+}
+async function renderMember(main,id){
+  if(!state.dash) await loadDashboard();
+  const m=memberById(id);
+  if(!m){main.innerHTML=topbarHTML()+`<div class="card">${emptyHTML("🔍","Member not found","")}<button class="btn block" data-act="nav" data-nav="home">Go home</button></div>`;return;}
+  main.innerHTML=topbarHTML()+`
+    <div class="row"><button class="icon-btn" data-act="nav" data-nav="home" aria-label="Back">←</button>
+      <div class="avatar">${esc(initials(m.name))}</div>
+      <div class="grow"><h1 style="margin:0">${esc(m.name)}</h1>
+      <div class="small">${[ageFromDob(m.dob),m.sex,m.dob?("DOB "+fmtDate(m.dob)):null,m.blood_group?("Blood "+m.blood_group):null].filter(Boolean).map(esc).join(" · ")}</div></div>
+    </div>
+    <div class="tabs" style="margin-top:.8rem">${MEMBER_TABS.map(([k,l])=>
+      `<button class="${state.memberTab===k?"on":""}" data-act="member-tab" data-tab="${k}">${l}</button>`).join("")}</div>
+    <div id="member-body">${loadingHTML()}</div>`;
+  const body=$("#member-body"), tab=state.memberTab;
+  const data=await memberData(id);
+  if(state.route.name!=="member"||String(state.route.memberId)!==String(id)||state.memberTab!==tab) return;
+  if(tab==="overview") body.innerHTML=memberOverviewHTML(m,data);
+  else if(tab==="reports") renderReportsTab(body,m,data);
+  else if(tab==="vitals") renderVitalsTab(body,m,data);
+  else if(tab==="medicines") renderMedicinesTab(body,m,data);
+  else if(tab==="visits") renderVisitsTab(body,m,data);
+  else if(tab==="timeline") body.innerHTML=timelineHTML(m,data);
+  else if(tab==="documents") await renderDocuments(body,{member_id:id});
+  else if(tab==="more") body.innerHTML=memberMoreHTML(m);
+}
+function latestAbnormalHTML(data){
+  const reps=[...data.reports].sort((a,b)=>String(b.report_date).localeCompare(String(a.report_date)));
+  if(!reps.length) return `<p class="muted">No lab reports yet. Upload the first report to see abnormal values here.</p>`;
+  return `<div id="latest-abn">${loadingHTML("Loading latest report…")}</div>`;
+}
+async function fillLatestAbnormal(memberId,data){
+  const el=$("#latest-abn");if(!el)return;
+  const reps=[...data.reports].sort((a,b)=>String(b.report_date).localeCompare(String(a.report_date)));
+  if(!reps.length)return;
+  try{
+    const rep=await api(`/api/reports/${reps[0].id}`);
+    const abn=(rep.values||[]).filter(v=>v.flag==="H"||v.flag==="L");
+    el.innerHTML=`<div class="small">Latest report · ${esc(fmtDate(rep.report_date))}${rep.lab_name?" · "+esc(rep.lab_name):""}</div>`+
+      (abn.length?`<div class="scroll-x"><table><tr><th>Test</th><th>Value</th><th>Normal range</th><th></th></tr>
+        ${abn.map(v=>`<tr class="abn"><td>${esc(v.display_name||v.parameter)}</td><td class="b">${num(v.value)} ${esc(v.unit||"")}</td>
+        <td>${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</td>
+        <td class="flag-${esc(v.flag)}">${v.flag==="H"?"▲ High":"▼ Low"}</td></tr>`).join("")}</table></div>`
+      :`<p style="color:var(--green)" class="b">✓ All values in normal range</p>`);
+  }catch(e){el.innerHTML=`<p class="muted">Could not load latest report.</p>`;}
+}
+function testDueHTML(td,manage){
+  const overdue=td.due_date&&td.due_date<todayStr()&&!td.done;
+  return `<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+    <div class="grow"><span class="b">${esc(td.title||td.test_name||td.name||"Test")}</span>
+    <div class="small">Due ${esc(fmtDate(td.due_date))}${td.note?" · "+esc(td.note):""}</div></div>
+    ${td.done?`<span class="chip green">Done</span>`:overdue?`<span class="chip red">Overdue</span>`:`<span class="chip amber">Due</span>`}
+    ${manage&&!td.done?`<button class="btn ghost sm" data-act="testdue-done" data-id="${esc(td.id)}">✓ Done</button>
+      <button class="btn plain sm" data-act="testdue-del" data-id="${esc(td.id)}" aria-label="Delete">🗑</button>`:""}
+  </div>`;
+}
+function memberOverviewHTML(m,data){
+  const active=data.medicines.filter(x=>x.active!==false&&!x.stop_date);
+  const dues=data.testDues.filter(x=>!x.done);
+  const html=`
+  <div class="grid2">
+    <button class="btn" data-act="emergency" data-id="${esc(m.id)}">🆘 Emergency Card</button>
+    <button class="btn ghost" data-act="doctor-summary" data-id="${esc(m.id)}">🩺 Doctor Summary</button>
+  </div>
+  <div style="height:.85rem"></div>
+  <div class="card"><h3 style="margin-top:0">Profile</h3>
+    <div class="kv"><span class="muted">Age / Sex</span><span class="b">${esc(ageFromDob(m.dob)||"—")}${m.sex?" · "+esc(m.sex):""}</span></div>
+    <div class="kv"><span class="muted">Blood group</span><span class="b">${esc(m.blood_group||"—")}</span></div>
+    <div class="kv"><span class="muted">Conditions</span><span class="b">${esc(m.conditions||"None recorded")}</span></div>
+    <div class="kv"><span class="muted">Allergies</span><span class="b" style="${m.allergies?"color:var(--red)":""}">${esc(m.allergies||"None recorded")}</span></div>
+    <div class="kv"><span class="muted">Emergency contact</span><span class="b">${esc(m.emergency_contact||"—")}</span></div>
+    ${isAdmin()?`<button class="btn plain sm" style="margin-top:.6rem" data-act="edit-member" data-id="${esc(m.id)}">✏️ Edit profile</button>`:""}
+  </div>
+  <div class="card"><div class="row between"><h3 style="margin:0">Latest vitals</h3>
+    <button class="btn ghost sm" data-act="member-tab" data-tab="vitals">Add / view</button></div>
+    <div class="grid3" style="margin-top:.7rem">
+      <div><div class="small">BP</div><div class="big-num">${m.latest_bp?`${num(m.latest_bp.sys)}/${num(m.latest_bp.dia)}`:"—"}</div><div class="small">${m.latest_bp?esc(fmtDate(m.latest_bp.at)):""}</div></div>
+      <div><div class="small">Sugar</div><div class="big-num">${m.latest_sugar?num(m.latest_sugar.value):"—"}</div><div class="small">${m.latest_sugar?esc((m.latest_sugar.type||"")+" · "+fmtDate(m.latest_sugar.at)):""}</div></div>
+      <div><div class="small">Weight</div><div class="big-num">${m.latest_weight!=null?num(m.latest_weight):"—"}<span class="small"> kg</span></div></div>
+    </div></div>
+  <div class="card"><div class="row between"><h3 style="margin:0">Abnormal labs</h3>
+    <button class="btn ghost sm" data-act="member-tab" data-tab="reports">All reports</button></div>
+    ${latestAbnormalHTML(data)}</div>
+  <div class="card"><div class="row between"><h3 style="margin:0">Current medicines (${active.length})</h3>
+    <button class="btn ghost sm" data-act="member-tab" data-tab="medicines">Manage</button></div>
+    ${active.length?active.map(x=>`<div class="kv"><span><b>${esc(x.name)}</b> ${esc(x.strength||"")} <span class="small">${esc(x.generic||"")}</span></span>
+      <span>${(x.timings||[]).map(t=>`<span class="chip">${esc(t)}</span>`).join("")}</span></div>`).join("")
+      :`<p class="muted">No current medicines.</p>`}</div>
+  <div class="card"><div class="row between"><h3 style="margin:0">Tests due</h3>
+    <button class="btn ghost sm" data-act="add-testdue" data-id="${esc(m.id)}">＋ Add</button></div>
+    ${dues.length?dues.map(td=>testDueHTML(td,true)).join(""):`<p class="muted">No tests due. Add repeat tests like HbA1c every 3 months.</p>`}
+    ${data.testDues.filter(x=>x.done).length?`<div class="small" style="margin-top:.5rem">Completed: ${data.testDues.filter(x=>x.done).map(x=>esc(x.title||x.test_name||"Test")).join(", ")}</div>`:""}
+  </div>`;
+  setTimeout(()=>fillLatestAbnormal(m.id,data),0);
+  return html;
+}
+function memberMoreHTML(m){
+  return `<div class="card"><h3 style="margin-top:0">Member settings</h3>
+    <div class="kv"><span class="muted">Login username</span><span class="b">${esc(m.username||"Not set")}</span></div>
+    <div class="kv"><span class="muted">Telegram reminders</span><span class="b">${m.telegram_connected?`<span class="chip green">Connected ✓</span>`:`<span class="chip grey">Not connected</span>`}</span></div>
+    ${isAdmin()?`<div class="row" style="margin-top:.8rem">
+      <button class="btn ghost" data-act="edit-member" data-id="${esc(m.id)}">✏️ Edit profile</button>
+      <button class="btn ghost" data-act="member-login" data-id="${esc(m.id)}">🔑 Set login</button>
+      <button class="btn ghost" data-act="telegram-for" data-id="${esc(m.id)}">✈️ Telegram connect</button>
+    </div>`:`<p class="small">Ask the admin to change login or Telegram settings.</p>`}
+  </div>
+  <div class="card"><h3 style="margin-top:0">Print / share with doctor</h3>
+    <div class="row"><button class="btn ghost" data-act="emergency" data-id="${esc(m.id)}">🆘 Emergency Card</button>
+    <button class="btn ghost" data-act="doctor-summary" data-id="${esc(m.id)}">🩺 Doctor Summary</button></div>
+  </div>`;
+}
+
+/* ============================== Print views ============================== */
+async function renderPrint(main,r){
+  if(!state.dash) await loadDashboard();
+  const m=memberById(r.memberId);
+  if(!m){go("home");return;}
+  const data=await memberData(m.id);
+  const active=data.medicines.filter(x=>x.active!==false&&!x.stop_date);
+  const reps=[...data.reports].sort((a,b)=>String(b.report_date).localeCompare(String(a.report_date)));
+  let latestVals=[];
+  if(reps.length){try{const rep=await api(`/api/reports/${reps[0].id}`);latestVals=rep.values||[];}catch(e){}}
+  const avg=data.vitals.averages||{};
+  const isEmergency=r.kind==="emergency";
+  main.innerHTML=`
+  <div class="no-print row between" style="margin-bottom:1rem">
+    <button class="btn plain" data-act="open-member" data-id="${esc(m.id)}">← Back</button>
+    <button class="btn" onclick="window.print()">🖨 Print / Save PDF</button>
+  </div>
+  <div class="print-area card" style="${isEmergency?"border:3px solid var(--red)":""}">
+    <h1 style="margin-top:0">${isEmergency?"🆘 EMERGENCY CARD":"🩺 Doctor Summary"} — ${esc(m.name)}</h1>
+    <div class="small">Generated ${esc(fmtDate(todayStr()))} · Family Health Central (home record — verify before treatment)</div>
+    <div class="grid2" style="margin-top:1rem">
+      <div>
+        <div class="kv"><span class="muted">Age / Sex</span><b>${esc(ageFromDob(m.dob)||"—")}${m.sex?" · "+esc(m.sex):""}</b></div>
+        <div class="kv"><span class="muted">Date of birth</span><b>${esc(fmtDate(m.dob))}</b></div>
+        <div class="kv"><span class="muted">Blood group</span><b style="font-size:1.3rem">${esc(m.blood_group||"—")}</b></div>
+        <div class="kv"><span class="muted">Emergency contact</span><b>${esc(m.emergency_contact||"—")}</b></div>
+      </div>
+      <div>
+        <div class="kv"><span class="muted">Allergies</span><b style="color:var(--red)">${esc(m.allergies||"None recorded")}</b></div>
+        <div class="kv"><span class="muted">Conditions</span><b>${esc(m.conditions||"None recorded")}</b></div>
+        <div class="kv"><span class="muted">Latest BP</span><b>${m.latest_bp?`${num(m.latest_bp.sys)}/${num(m.latest_bp.dia)} (${esc(fmtDate(m.latest_bp.at))})`:"—"}</b></div>
+        <div class="kv"><span class="muted">Latest sugar</span><b>${m.latest_sugar?`${num(m.latest_sugar.value)} mg/dL ${esc(m.latest_sugar.type||"")} (${esc(fmtDate(m.latest_sugar.at))})`:"—"}</b></div>
+        <div class="kv"><span class="muted">Weight</span><b>${m.latest_weight!=null?num(m.latest_weight)+" kg":"—"}</b></div>
+      </div>
+    </div>
+    <h2>Current medicines</h2>
+    ${active.length?`<table><tr><th>Medicine</th><th>Strength</th><th>When</th><th>Food</th><th>Doctor</th></tr>
+      ${active.map(x=>`<tr><td><b>${esc(x.name)}</b><div class="small">${esc(x.generic||"")}</div></td><td>${esc(x.strength||"—")}</td>
+      <td>${(x.timings||[]).map(esc).join(", ")||"—"}</td><td>${esc(x.food||"—")}</td><td>${esc(x.doctor||"—")}</td></tr>`).join("")}</table>`
+      :`<p>No current medicines recorded.</p>`}
+    ${isEmergency?"":`
+    <h2>Vitals averages</h2>
+    <p>${Object.keys(avg).length?Object.entries(avg).map(([k,v])=>`<span class="chip">${esc(k.replace(/_/g," "))}: <b>${typeof v==="object"?esc(JSON.stringify(v)):num(v)}</b></span>`).join(" "):"No averages yet."}</p>
+    <h2>Latest lab report ${reps.length?"· "+esc(fmtDate(reps[0].report_date))+(reps[0].lab_name?" · "+esc(reps[0].lab_name):""):""}</h2>
+    ${latestVals.length?`<table><tr><th>Test</th><th>Value</th><th>Unit</th><th>Range</th><th>Flag</th></tr>
+      ${latestVals.map(v=>`<tr class="${v.flag?"abn":""}"><td>${esc(v.display_name||v.parameter)}</td><td class="b">${num(v.value)}</td><td>${esc(v.unit||"")}</td>
+      <td>${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</td>
+      <td class="flag-${esc(v.flag||"")}">${esc(v.flag||"")}</td></tr>`).join("")}</table>`:`<p>No lab reports recorded.</p>`}
+    <h2>Recent doctor visits</h2>
+    ${data.visits.length?`<table><tr><th>Date</th><th>Doctor / Hospital</th><th>Reason</th><th>Notes</th></tr>
+      ${[...data.visits].sort((a,b)=>String(b.visit_date||b.date).localeCompare(String(a.visit_date||a.date))).slice(0,6).map(v=>
+      `<tr><td>${esc(fmtDate(v.visit_date||v.date))}</td><td>${esc(v.doctor||"")}${v.hospital?" · "+esc(v.hospital):""}</td><td>${esc(v.reason||"")}</td><td>${esc(v.notes||v.prescription||"")}</td></tr>`).join("")}</table>`
+      :`<p>No visits recorded.</p>`}`}
+    <p class="small" style="margin-top:1.2rem">Keep this card in wallet / phone photo. Update after every medicine change.</p>
+  </div>`;
+}
+
+/* ============================== Charts (hand-drawn SVG) ============================== */
+function lineChart(points,opts={}){
+  // points: [{x:label, y:number, flag}] ; opts: {refLow,refHigh,unit,color,height,series2:[{y}]}
+  const pts=(points||[]).filter(p=>p.y!=null&&!isNaN(Number(p.y)));
+  if(pts.length<1) return `<p class="muted" style="text-align:center;padding:1rem">Not enough data for a chart yet.</p>`;
+  const W=640,H=opts.height||220,P={l:48,r:14,t:16,b:34};
+  let vals=pts.map(p=>Number(p.y));
+  if(opts.series2) vals=vals.concat(opts.series2.filter(p=>p.y!=null).map(p=>Number(p.y)));
+  if(opts.refLow!=null) vals.push(Number(opts.refLow));
+  if(opts.refHigh!=null) vals.push(Number(opts.refHigh));
+  let lo=Math.min(...vals),hi=Math.max(...vals);
+  if(lo===hi){lo-=1;hi+=1;}
+  const pad=(hi-lo)*0.12;lo-=pad;hi+=pad;
+  const X=i=>pts.length===1?(P.l+(W-P.l-P.r)/2):P.l+i*(W-P.l-P.r)/(pts.length-1);
+  const Y=v=>P.t+(hi-v)*(H-P.t-P.b)/(hi-lo);
+  const color=opts.color||"#0f766e";
+  const line=(arr,c)=>arr.map((p,i)=>p.y==null?null:`${i===0||arr[i-1].y==null?"M":"L"}${X(i).toFixed(1)},${Y(Number(p.y)).toFixed(1)}`).filter(Boolean).join(" ");
+  const ticks=[lo+pad,(lo+hi)/2,hi-pad];
+  const band=(opts.refLow!=null&&opts.refHigh!=null)?
+    `<rect x="${P.l}" y="${Y(Number(opts.refHigh))}" width="${W-P.l-P.r}" height="${Math.max(0,Y(Number(opts.refLow))-Y(Number(opts.refHigh)))}" fill="#0f766e" opacity="0.12"/>
+     <text x="${W-P.r}" y="${Y(Number(opts.refHigh))-4}" font-size="11" fill="#0f766e" text-anchor="end">normal ${num(opts.refLow)}–${num(opts.refHigh)}${opts.unit?" "+esc(opts.unit):""}</text>`:"";
+  const labelIdx=pts.length<=6?pts.map((_,i)=>i):[0,Math.floor((pts.length-1)/2),pts.length-1];
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block" role="img">
+    ${ticks.map(v=>`<line x1="${P.l}" x2="${W-P.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" opacity="0.12"/>
+      <text x="${P.l-6}" y="${Y(v)+4}" font-size="11" fill="currentColor" opacity="0.6" text-anchor="end">${num(Math.round(v*10)/10)}</text>`).join("")}
+    ${band}
+    ${opts.series2?`<path d="${line(opts.series2)}" fill="none" stroke="#b45309" stroke-width="2.5" stroke-dasharray="5 4"/>`:""}
+    <path d="${line(pts)}" fill="none" stroke="${color}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+    ${pts.map((p,i)=>`<circle cx="${X(i)}" cy="${Y(Number(p.y))}" r="4.5" fill="${p.flag?"#dc2626":color}" stroke="#fff" stroke-width="1.5"><title>${esc(p.x||"")}: ${num(p.y)}${opts.unit?" "+esc(opts.unit):""}</title></circle>
+      ${pts.length<=14?`<text x="${X(i)}" y="${Y(Number(p.y))-10}" font-size="11" font-weight="700" fill="currentColor" text-anchor="middle">${num(p.y)}</text>`:""}`).join("")}
+    ${opts.series2?opts.series2.map((p,i)=>p.y==null?"":`<circle cx="${X(i)}" cy="${Y(Number(p.y))}" r="4" fill="#b45309" stroke="#fff" stroke-width="1.5"/>`).join(""):""}
+    ${labelIdx.map(i=>`<text x="${X(i)}" y="${H-10}" font-size="11" fill="currentColor" opacity="0.6" text-anchor="middle">${esc(pts[i].x||"")}</text>`).join("")}
+  </svg>${opts.legend?`<div class="small" style="text-align:center">${opts.legend}</div>`:""}`;
+}
+function shortDate(d){if(!d)return"";const p=String(d).slice(0,10).split("-");return p.length===3?`${parseInt(p[2],10)} ${MONTHS[parseInt(p[1],10)-1]}`:String(d);}
+
+/* ============================== Reports ============================== */
+function renderReportsTab(body,m,data){
+  const reps=[...data.reports].sort((a,b)=>String(b.report_date).localeCompare(String(a.report_date)));
+  body.innerHTML=`
+  <div class="card">
+    <div class="row between"><h3 style="margin:0">Lab reports</h3>
+    <button class="btn" data-act="upload-report" data-id="${esc(m.id)}">＋ Upload Report</button></div>
+    <p class="small">Upload a PDF or photo of the report. Values are read automatically — you review and correct them before saving.</p>
+    ${reps.length?reps.map(r=>`<div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
+      <label style="margin:0;display:flex;gap:.4rem;align-items:center" title="Select for compare">
+        <input type="checkbox" class="cmp-check" value="${esc(r.id)}" style="width:auto" ${state.compareSel.includes(String(r.id))?"checked":""}></label>
+      <div class="grow tap" data-act="report-detail" data-id="${esc(r.id)}" style="cursor:pointer">
+        <span class="b">${esc(fmtDate(r.report_date))}</span> ${r.lab_name?"· "+esc(r.lab_name):""}
+        <div class="small">${r.value_count||0} values · ${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}</div></div>
+      ${r.abnormal_count>0?`<span class="chip red">${r.abnormal_count} abnormal</span>`:`<span class="chip green">Normal</span>`}
+      <button class="btn plain sm" data-act="report-file" data-id="${esc(r.id)}" title="Open original">📄</button>
+      <button class="btn plain sm" data-act="report-del" data-id="${esc(r.id)}" data-mid="${esc(m.id)}" aria-label="Delete report">🗑</button>
+    </div>`).join("")+
+    `<div class="row" style="margin-top:.8rem"><button class="btn ghost" id="cmp-btn">⇄ Compare selected 2 reports</button>
+     <span class="small">Tick any two reports above.</span></div>`
+    :emptyHTML("🧪","No reports yet","Upload a PDF or take a photo of a lab report.")}
+  </div>
+  <div class="card"><h3 style="margin-top:0">Parameter trend</h3>
+    ${data.parameters.length?`
+      <label>Choose a test</label>
+      <select id="trend-sel">${data.parameters.map(p=>`<option value="${esc(p.parameter)}">${esc(p.display_name||p.parameter)} — latest ${num(p.latest_value)} ${esc(p.unit||"")} (${esc(fmtDate(p.latest_date))}, ${p.count} reports)</option>`).join("")}</select>
+      <div id="trend-chart" style="margin-top:.7rem">${loadingHTML("Loading trend…")}</div>`
+    :`<p class="muted">Trends appear after the first report is saved.</p>`}
+  </div>`;
+  $$(".cmp-check",body).forEach(c=>c.onchange=()=>{
+    state.compareSel=$$(".cmp-check:checked",body).map(x=>x.value);
+    if(state.compareSel.length>2){c.checked=false;state.compareSel=state.compareSel.filter(v=>v!==c.value);toast("Select only 2 reports to compare",true);}
+  });
+  const cmpBtn=$("#cmp-btn",body);
+  if(cmpBtn) cmpBtn.onclick=()=>compareReports(m.id);
+  const sel=$("#trend-sel",body);
+  if(sel){const load=()=>loadTrend(m.id,sel.value);sel.onchange=load;load();}
+}
+async function loadTrend(memberId,param){
+  const el=$("#trend-chart");if(!el)return;
+  el.innerHTML=loadingHTML("Loading trend…");
+  try{
+    const t=await api(`/api/members/${memberId}/trends?parameter=${encodeURIComponent(param)}`);
+    const pts=(t.points||[]).map(p=>({x:shortDate(p.date),y:p.value,flag:p.flag}));
+    el.innerHTML=`<div class="b">${esc(t.display_name||t.parameter)} ${t.unit?"("+esc(t.unit)+")":""}</div>`+
+      lineChart(pts,{refLow:t.ref_low,refHigh:t.ref_high,unit:t.unit})+
+      `<div class="scroll-x"><table><tr><th>Date</th><th>Value</th><th>Flag</th></tr>
+       ${[...(t.points||[])].reverse().map(p=>`<tr class="${p.flag?"abn":""}"><td>${esc(fmtDate(p.date))}</td><td class="b">${num(p.value)} ${esc(t.unit||"")}</td><td class="flag-${esc(p.flag||"")}">${p.flag==="H"?"▲ High":p.flag==="L"?"▼ Low":""}</td></tr>`).join("")}</table></div>`;
+  }catch(e){el.innerHTML=`<p class="muted">${esc(e.message)}</p>`;}
+}
+async function compareReports(memberId){
+  if(state.compareSel.length!==2) return toast("Tick exactly 2 reports to compare",true);
+  openModal(modalHead("Compare reports")+loadingHTML("Loading both reports…"),true);
+  try{
+    const [a,b]=await Promise.all(state.compareSel.map(id=>api(`/api/reports/${id}`)));
+    const [older,newer]=String(a.report_date)<=String(b.report_date)?[a,b]:[b,a];
+    const mapOld={},mapNew={};
+    (older.values||[]).forEach(v=>mapOld[v.parameter]=v);
+    (newer.values||[]).forEach(v=>mapNew[v.parameter]=v);
+    const keys=[...new Set([...Object.keys(mapOld),...Object.keys(mapNew)])];
+    openModal(modalHead("Compare reports")+`
+      <div class="scroll-x"><table>
+      <tr><th>Test</th><th>${esc(fmtDate(older.report_date))}</th><th>${esc(fmtDate(newer.report_date))}</th><th>Change</th></tr>
+      ${keys.map(k=>{
+        const o=mapOld[k],n=mapNew[k],name=(n||o).display_name||k,unit=(n||o).unit||"";
+        let change="—";
+        if(o&&n&&!isNaN(Number(o.value))&&!isNaN(Number(n.value))){
+          const diff=Math.round((Number(n.value)-Number(o.value))*100)/100;
+          change=diff===0?"＝ same":(diff>0?`▲ +${num(diff)}`:`▼ ${num(diff)}`);
+        }
+        const cell=v=>v?`<span class="${v.flag?"flag-"+v.flag:""}">${num(v.value)}${v.flag?" "+v.flag:""}</span>`:"—";
+        return `<tr class="${(n&&n.flag)||(o&&o.flag)?"abn":""}"><td>${esc(name)} <span class="small">${esc(unit)}</span></td>
+          <td>${cell(o)}</td><td class="b">${cell(n)}</td><td>${change}</td></tr>`;
+      }).join("")}</table></div>
+      <p class="small">Red = outside normal range in that report. Always discuss changes with your doctor.</p>`,true);
+  }catch(e){toast(e.message,true);closeModal();}
+}
+function uploadReportModal(memberId){
+  const m=memberById(memberId);
+  openModal(modalHead("Upload report"+(m?" — "+m.name:""))+`
+    <p class="muted">Choose a <b>PDF</b> from the lab, or a clear <b>photo</b> of the printed report. Values will be read automatically and shown for your review — nothing is saved until you confirm.</p>
+    <form id="up-form">
+      <label>Report file (PDF or photo)</label>
+      <input type="file" name="file" accept=".pdf,image/*" required>
+      <div style="height:.9rem"></div>
+      <button class="btn block" type="submit">Read report values</button>
+    </form>`);
+  $("#up-form").onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);fd.append("member_id",memberId);
+    const btn=e.target.querySelector("button");
+    openModal(modalHead("Reading report…")+`<div class="spinner"></div>
+      <p style="text-align:center" class="muted">Extracting values from your report.<br>This can take a few seconds for photos.</p>`);
+    try{
+      const r=await api("/api/reports/extract",{method:"POST",body:fd});
+      state.review={memberId,...r};
+      renderReviewModal();
+    }catch(err){
+      toast(err.message,true);closeModal();
+    }
+  };
+}
+function reviewRowHTML(r,i){
+  const low=r.confidence!=null&&Number(r.confidence)<0.7;
+  return `<tr class="review-row ${low?"lowconf":""}" data-i="${i}">
+    <td><input data-f="display_name" value="${esc(r.display_name||r.parameter||"")}" aria-label="Test name">
+        <input type="hidden" data-f="parameter" value="${esc(r.parameter||"")}"></td>
+    <td style="min-width:90px"><input data-f="value" inputmode="decimal" value="${esc(r.value==null?"":r.value)}" aria-label="Value"></td>
+    <td style="min-width:80px"><input data-f="unit" value="${esc(r.unit||"")}" aria-label="Unit"></td>
+    <td style="min-width:70px"><input data-f="ref_low" inputmode="decimal" value="${esc(r.ref_low==null?"":r.ref_low)}" aria-label="Normal low"></td>
+    <td style="min-width:70px"><input data-f="ref_high" inputmode="decimal" value="${esc(r.ref_high==null?"":r.ref_high)}" aria-label="Normal high"></td>
+    <td class="flag-${esc(r.flag||"")}">${esc(r.flag||"")}${low?`<div class="small" style="color:var(--amber)">⚠ check</div>`:""}</td>
+    <td><button class="btn plain sm" data-del-row="${i}" aria-label="Remove row">✕</button></td>
+  </tr>`;
+}
+function collectReviewRows(){
+  return $$("#review-table .review-row").map(tr=>{
+    const o={};
+    $$("input[data-f]",tr).forEach(inp=>{o[inp.dataset.f]=inp.value.trim();});
+    if(!o.parameter) o.parameter=(o.display_name||"").toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"");
+    ["value","ref_low","ref_high"].forEach(k=>{o[k]=o[k]===""?null:(isNaN(Number(o[k]))?o[k]:Number(o[k]));});
+    return o;
+  }).filter(r=>r.display_name||r.parameter);
+}
+function renderReviewModal(){
+  const r=state.review;if(!r)return;
+  openModal(modalHead("Review extracted values")+`
+    ${r.duplicate_warning?`<div class="alert amber">⚠️ ${esc(typeof r.duplicate_warning==="string"?r.duplicate_warning:"A similar report may already exist for this member/date. Check before saving a duplicate.")}</div>`:""}
+    <p class="small">File: <b>${esc(r.original_name||"")}</b> (${esc(r.source_type||"")}). Yellow rows were read with low confidence — please check them against the report. Correct any value, delete wrong rows, or add missing ones.</p>
+    <div class="grid2">
+      <div><label>Report date</label><input type="date" id="rv-date" value="${esc(String(r.report_date||todayStr()).slice(0,10))}"></div>
+      <div><label>Lab name</label><input id="rv-lab" value="${esc(r.lab_name||"")}" placeholder="e.g. Dr Lal PathLabs"></div>
+    </div>
+    <div class="scroll-x" style="margin-top:.8rem"><table id="review-table">
+      <tr><th>Test</th><th>Value</th><th>Unit</th><th>Normal ≥</th><th>Normal ≤</th><th>Flag</th><th></th></tr>
+      ${(r.rows||[]).map(reviewRowHTML).join("")}
+    </table></div>
+    ${!(r.rows||[]).length?`<div class="alert amber">⚠️ No values could be read automatically. Add rows manually below, or try a clearer photo.</div>`:""}
+    <div class="row" style="margin-top:.8rem">
+      <button class="btn ghost" id="rv-add">＋ Add row</button>
+      ${r.raw_text?`<button class="btn plain" id="rv-raw">View raw text</button>`:""}
+    </div>
+    <div id="rv-rawbox"></div>
+    <div class="row" style="margin-top:1.1rem">
+      <button class="btn plain grow" data-act="close-modal">Cancel</button>
+      <button class="btn grow" id="rv-save">✓ Save report</button>
+    </div>`,true);
+  const wireDeletes=()=>$$("[data-del-row]").forEach(b=>b.onclick=()=>b.closest("tr").remove());
+  wireDeletes();
+  $("#rv-add").onclick=()=>{
+    const tb=$("#review-table");
+    tb.insertAdjacentHTML("beforeend",reviewRowHTML({display_name:"",value:"",unit:"",ref_low:null,ref_high:null},Date.now()));
+    wireDeletes();
+  };
+  const rawBtn=$("#rv-raw");
+  if(rawBtn) rawBtn.onclick=()=>{$("#rv-rawbox").innerHTML=`<label>Raw extracted text</label><textarea rows="8" readonly>${esc(r.raw_text)}</textarea>`;};
+  $("#rv-save").onclick=async e=>{
+    const rows=collectReviewRows();
+    if(!rows.length) return toast("Add at least one value row",true);
+    await guard(async()=>{
+      await api("/api/reports",{method:"POST",body:{
+        member_id:r.memberId,temp_token:r.temp_token,
+        report_date:$("#rv-date").value||todayStr(),
+        lab_name:$("#rv-lab").value.trim()||null,rows}});
+      toast("Report saved ✓");state.review=null;state.compareSel=[];
+      invalidate(r.memberId);await refreshDash();closeModal();
+      state.memberTab="reports";go("member",{memberId:r.memberId});
+    },e.target,"Saving…").catch(()=>{});
+  };
+}
+async function reportDetailModal(id){
+  openModal(modalHead("Report")+loadingHTML(),true);
+  try{
+    const r=await api(`/api/reports/${id}`);
+    const vals=r.values||[];
+    openModal(modalHead("Report · "+fmtDate(r.report_date))+`
+      <div class="small">${r.lab_name?esc(r.lab_name)+" · ":""}${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}</div>
+      <div class="scroll-x" style="margin-top:.7rem"><table>
+      <tr><th>Test</th><th>Value</th><th>Normal range</th><th></th></tr>
+      ${vals.map(v=>`<tr class="${v.flag?"abn":""}"><td>${esc(v.display_name||v.parameter)}</td>
+        <td class="b">${num(v.value)} ${esc(v.unit||"")}</td>
+        <td>${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</td>
+        <td class="flag-${esc(v.flag||"")}">${v.flag==="H"?"▲ High":v.flag==="L"?"▼ Low":""}</td></tr>`).join("")}
+      </table></div>
+      ${vals.some(v=>v.flag)?`<p class="small">Red rows are outside the lab's normal range. This app does not diagnose — please discuss with your doctor.</p>`:`<p class="b" style="color:var(--green)">✓ All values in normal range</p>`}
+      <div class="row" style="margin-top:.8rem">
+        <button class="btn ghost" data-act="report-file" data-id="${esc(r.id)}">📄 Open original file</button>
+        <button class="btn plain grow" data-act="close-modal">Close</button>
+      </div>`,true);
+  }catch(e){toast(e.message,true);closeModal();}
+}
+
+/* ============================== Vitals ============================== */
+function vitalLabel(v){
+  const parts=[];
+  if(v.bp_sys!=null) parts.push(`BP ${num(v.bp_sys)}/${num(v.bp_dia)}${v.pulse?" · pulse "+num(v.pulse):""}`);
+  if(v.sugar!=null) parts.push(`Sugar ${num(v.sugar)} mg/dL${v.sugar_type?" ("+v.sugar_type+")":""}`);
+  if(v.weight!=null) parts.push(`Weight ${num(v.weight)} kg`);
+  if(v.spo2!=null) parts.push(`SpO₂ ${num(v.spo2)}%`);
+  if(v.temp!=null) parts.push(`Temp ${num(v.temp)}°F`);
+  return parts.join(" · ")||(v.note||"Reading");
+}
+function renderVitalsTab(body,m,data){
+  const list=[...(data.vitals.vitals||[])].sort((a,b)=>String(b.recorded_at).localeCompare(String(a.recorded_at)));
+  const avg=data.vitals.averages||{};
+  const chrono=[...list].reverse();
+  const bpPts=chrono.filter(v=>v.bp_sys!=null).map(v=>({x:shortDate(v.recorded_at),y:v.bp_sys}));
+  const bpDia=chrono.filter(v=>v.bp_sys!=null).map(v=>({y:v.bp_dia}));
+  const sgPts=chrono.filter(v=>v.sugar!=null).map(v=>({x:shortDate(v.recorded_at),y:v.sugar,flag:Number(v.sugar)>180||Number(v.sugar)<70?"H":""}));
+  const avgChips=Object.entries(avg).filter(([,v])=>v!=null&&typeof v!=="object")
+    .map(([k,v])=>`<span class="chip">${esc(k.replace(/_/g," "))}: <b>${num(v)}</b></span>`).join("");
+  body.innerHTML=`
+  <div class="card"><h3 style="margin-top:0">Quick add</h3>
+    <div class="grid3">
+      <button class="btn ghost" data-act="add-vital" data-id="${esc(m.id)}" data-type="bp">❤️ BP</button>
+      <button class="btn ghost" data-act="add-vital" data-id="${esc(m.id)}" data-type="sugar">🩸 Sugar</button>
+      <button class="btn ghost" data-act="add-vital" data-id="${esc(m.id)}" data-type="weight">⚖️ Weight</button>
+      <button class="btn ghost" data-act="add-vital" data-id="${esc(m.id)}" data-type="spo2">🫁 SpO₂</button>
+      <button class="btn ghost" data-act="add-vital" data-id="${esc(m.id)}" data-type="temp">🌡️ Temperature</button>
+      <button class="btn ghost" data-act="add-vital" data-id="${esc(m.id)}" data-type="all">＋ All together</button>
+    </div>
+    ${avgChips?`<div style="margin-top:.8rem"><div class="small b">Averages</div>${avgChips}</div>`:""}
+  </div>
+  ${bpPts.length?`<div class="card"><h3 style="margin-top:0">Blood pressure</h3>
+    ${lineChart(bpPts,{series2:bpDia,legend:`<span style="color:#0f766e">— Systolic (top)</span> &nbsp; <span style="color:#b45309">- - Diastolic (bottom)</span>`})}</div>`:""}
+  ${sgPts.length?`<div class="card"><h3 style="margin-top:0">Blood sugar (mg/dL)</h3>
+    ${lineChart(sgPts,{refLow:70,refHigh:180,unit:"mg/dL"})}</div>`:""}
+  <div class="card"><h3 style="margin-top:0">History</h3>
+    ${list.length?list.slice(0,60).map(v=>`<div class="row between" style="padding:.55rem 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><span class="b">${esc(vitalLabel(v))}</span>
+      <div class="small">${esc(fmtDateTime(v.recorded_at))}${v.note?" · "+esc(v.note):""}</div></div>
+      <button class="btn plain sm" data-act="vital-del" data-id="${esc(v.id)}" data-mid="${esc(m.id)}" aria-label="Delete reading">🗑</button>
+    </div>`).join(""):emptyHTML("❤️","No readings yet","Add BP or sugar using the buttons above.")}
+  </div>`;
+}
+function addVitalModal(memberId,type){
+  const m=memberById(memberId);
+  const show=t=>type==="all"||type===t;
+  openModal(modalHead("Add reading"+(m?" — "+m.name:""))+`
+  <form id="vital-form">
+    ${show("bp")?`<div class="grid3">
+      <div><label>BP top (sys)</label><input name="bp_sys" type="number" inputmode="numeric" min="50" max="300" placeholder="120"></div>
+      <div><label>BP bottom (dia)</label><input name="bp_dia" type="number" inputmode="numeric" min="30" max="200" placeholder="80"></div>
+      <div><label>Pulse</label><input name="pulse" type="number" inputmode="numeric" min="30" max="220" placeholder="72"></div></div>`:""}
+    ${show("sugar")?`<div class="grid2">
+      <div><label>Sugar (mg/dL)</label><input name="sugar" type="number" inputmode="decimal" min="20" max="800" placeholder="110"></div>
+      <div><label>When</label><select name="sugar_type">
+        <option value="fasting">Fasting (empty stomach)</option><option value="pp">After food (PP)</option>
+        <option value="random">Random</option><option value="before_meal">Before meal</option><option value="bedtime">Bedtime</option>
+      </select></div></div>`:""}
+    ${show("weight")?`<label>Weight (kg)</label><input name="weight" type="number" step="0.1" inputmode="decimal" min="1" max="400" placeholder="70.5">`:""}
+    ${show("spo2")?`<label>SpO₂ (%)</label><input name="spo2" type="number" inputmode="numeric" min="50" max="100" placeholder="98">`:""}
+    ${show("temp")?`<label>Temperature (°F)</label><input name="temp" type="number" step="0.1" inputmode="decimal" min="90" max="110" placeholder="98.6">`:""}
+    <label>Date &amp; time</label><input name="recorded_at" type="datetime-local" value="${nowLocalInput()}">
+    <label>Note (optional)</label><input name="note" placeholder="e.g. after walk, feeling dizzy">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save reading</button>
+  </form>`);
+  $("#vital-form").onsubmit=async e=>{
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    ["bp_sys","bp_dia","pulse","sugar","weight","spo2","temp"].forEach(k=>{if(d[k]!=null)d[k]=Number(d[k]);});
+    d.type=type==="all"?"combined":type;
+    if(!["bp_sys","sugar","weight","spo2","temp"].some(k=>d[k]!=null)) return toast("Enter at least one reading",true);
+    await guard(async()=>{
+      await api(`/api/members/${memberId}/vitals`,{method:"POST",body:d});
+      toast("Reading saved ✓");invalidate(memberId);await refreshDash();closeModal();
+      state.memberTab="vitals";go("member",{memberId});
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+
+/* ============================== Medicines ============================== */
+const TIMINGS=["Morning","Afternoon","Evening","Night"];
+function medicineCardHTML(x,memberId){
+  const low=x.stock!=null&&Number(x.stock)<=7;
+  return `<div class="card" style="margin-bottom:.6rem">
+    <div class="row between">
+      <div class="grow"><span class="b" style="font-size:1.05rem">${esc(x.name)}</span> <span>${esc(x.strength||"")}</span>
+        <div class="small">${[x.generic,x.form,x.qty_per_dose?("Qty "+x.qty_per_dose):null,x.food,x.doctor?("Dr. "+x.doctor):null].filter(Boolean).map(esc).join(" · ")}</div>
+        <div>${(x.timings||[]).map(t=>`<span class="chip">${esc(t)}</span>`).join("")}
+        ${x.reminder_on?`<span class="chip green">🔔 Reminder on</span>`:`<span class="chip grey">Reminder off</span>`}
+        ${low?`<span class="chip red">Low stock: ${num(x.stock)} left</span>`:""}</div>
+      </div>
+    </div>
+    <div class="row" style="margin-top:.6rem">
+      <span class="small b">Stock: ${x.stock!=null?num(x.stock):"—"}</span>
+      <button class="btn plain sm" data-act="stock" data-id="${esc(x.id)}" data-delta="-1" data-mid="${esc(memberId)}">−1</button>
+      <button class="btn plain sm" data-act="stock" data-id="${esc(x.id)}" data-delta="10" data-mid="${esc(memberId)}">+10</button>
+      <button class="btn plain sm" data-act="stock" data-id="${esc(x.id)}" data-delta="30" data-mid="${esc(memberId)}">+30</button>
+      <span class="grow"></span>
+      <button class="btn ghost sm" data-act="edit-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}">✏️ Edit</button>
+      <button class="btn plain sm" data-act="stop-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}">Stop</button>
+      <button class="btn plain sm" data-act="del-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}" aria-label="Delete">🗑</button>
+    </div>
+    <div class="small">${x.start_date?"Started "+esc(fmtDate(x.start_date)):""}</div>
+  </div>`;
+}
+function renderMedicinesTab(body,m,data){
+  const active=data.medicines.filter(x=>x.active!==false&&!x.stop_date);
+  const past=data.medicines.filter(x=>x.active===false||x.stop_date);
+  body.innerHTML=`
+    <button class="btn block" data-act="add-medicine" data-id="${esc(m.id)}">＋ Add Medicine</button>
+    <div style="height:.85rem"></div>
+    <h3 style="margin-top:0">Current medicines (${active.length})</h3>
+    ${active.length?active.map(x=>medicineCardHTML(x,m.id)).join(""):`<div class="card">${emptyHTML("💊","No current medicines","Tap Add Medicine and search by brand name — details fill automatically.")}</div>`}
+    ${past.length?`<h3>Past / stopped</h3><div class="card">${past.map(x=>`
+      <div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+        <div class="grow"><span class="b">${esc(x.name)}</span> ${esc(x.strength||"")}
+        <div class="small">${x.start_date?esc(fmtDate(x.start_date)):""}${x.stop_date?" → stopped "+esc(fmtDate(x.stop_date)):""}</div></div>
+        <button class="btn plain sm" data-act="del-medicine" data-id="${esc(x.id)}" data-mid="${esc(m.id)}" aria-label="Delete">🗑</button>
+      </div>`).join("")}</div>`:""}`;
+}
+function medicineFormHTML(prefill={}){
+  const timings=prefill.timings||["Morning"];
+  return `
+  <div id="med-warnings"></div>
+  <form id="med-form">
+    <input type="hidden" name="catalog_id" value="${esc(prefill.catalog_id||"")}">
+    <div class="grid2">
+      <div><label>Medicine name (brand)</label><input name="name" required value="${esc(prefill.name||prefill.brand||"")}"></div>
+      <div><label>Strength</label><input name="strength" value="${esc(prefill.strength||"")}" placeholder="500 mg"></div>
+    </div>
+    <div class="grid2">
+      <div><label>Generic / salt</label><input name="generic" value="${esc(prefill.generic||"")}"></div>
+      <div><label>Form</label><select name="form">
+        ${["Tablet","Capsule","Syrup","Injection","Inhaler","Drops","Cream","Powder","Other"].map(f=>
+          `<option ${String(prefill.form||"Tablet").toLowerCase()===f.toLowerCase()?"selected":""}>${f}</option>`).join("")}
+      </select></div>
+    </div>
+    <div class="grid2">
+      <div><label>Quantity per dose</label><input name="qty_per_dose" value="${esc(prefill.qty_per_dose||"1")}" placeholder="1, ½, 5 ml"></div>
+      <div><label>Food</label><select name="food">
+        ${["After food","Before food","With food","Empty stomach","Any time"].map(f=>
+          `<option ${prefill.food===f?"selected":""}>${f}</option>`).join("")}
+      </select></div>
+    </div>
+    <label>Timings</label>
+    <div class="row">${TIMINGS.map(t=>`<button type="button" class="chip tap timing-chip ${timings.includes(t)?"on":""}" data-t="${t}">${t}</button>`).join("")}</div>
+    <div class="grid2">
+      <div><label>Stock in hand (tablets)</label><input name="stock" type="number" inputmode="numeric" min="0" value="${esc(prefill.stock==null?"":prefill.stock)}" placeholder="30"></div>
+      <div><label>Doctor</label><input name="doctor" value="${esc(prefill.doctor||"")}"></div>
+    </div>
+    <div class="grid2">
+      <div><label>Start date</label><input name="start_date" type="date" value="${esc(String(prefill.start_date||todayStr()).slice(0,10))}"></div>
+      <div><label>Stop date (if course)</label><input name="stop_date" type="date" value="${esc(String(prefill.stop_date||"").slice(0,10))}"></div>
+    </div>
+    <div class="setting-row"><div><div class="b">🔔 Reminders</div><div class="small">Remind at dose times (app + Telegram if connected)</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="reminder_on" ${prefill.reminder_on===false?"":"checked"}><span class="track"></span></label></div>
+    ${prefill._custom?`<div class="setting-row"><div><div class="b">Save to medicine database</div>
+      <div class="small">So the whole family can find it by search next time</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="save_to_database" checked><span class="track"></span></label></div>`:""}
+    <div style="height:.8rem"></div>
+    <button class="btn block" type="submit">${prefill.id?"Save changes":"Add medicine"}</button>
+  </form>`;
+}
+function wireMedicineForm(memberId,existingId){
+  $$(".timing-chip").forEach(c=>c.onclick=()=>c.classList.toggle("on"));
+  $("#med-form").onsubmit=async e=>{
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    d.timings=$$(".timing-chip.on").map(c=>c.dataset.t);
+    if(!d.timings.length) return toast("Choose at least one timing",true);
+    d.reminder_on=!!e.target.querySelector("[name=reminder_on]").checked;
+    const saveDb=e.target.querySelector("[name=save_to_database]");
+    if(saveDb) d.save_to_database=saveDb.checked;
+    if(d.stock!=null) d.stock=Number(d.stock);
+    if(d.catalog_id) d.catalog_id=Number(d.catalog_id)||d.catalog_id; else delete d.catalog_id;
+    await guard(async()=>{
+      let warnings=[];
+      if(existingId){await api(`/api/medicines/${existingId}`,{method:"PUT",body:d});}
+      else{
+        const r=await api(`/api/members/${memberId}/medicines`,{method:"POST",body:d});
+        warnings=(r&&r.warnings)||[];
+      }
+      invalidate(memberId);await refreshDash();
+      if(warnings.length){
+        $("#med-warnings").innerHTML=warnings.map(w=>`<div class="alert amber">⚠️ ${esc(typeof w==="string"?w:(w.text||JSON.stringify(w)))}</div>`).join("")+
+          `<button class="btn block" data-act="close-and-meds" data-id="${esc(memberId)}">Understood — medicine saved ✓</button>`;
+        toast("Medicine saved with warnings — please read");
+      }else{
+        toast("Medicine saved ✓");closeModal();
+        state.memberTab="medicines";go("member",{memberId});
+      }
+    },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
+  };
+}
+async function addMedicineModal(memberId){
+  const m=memberById(memberId);
+  openModal(modalHead("Add medicine"+(m?" — "+m.name:""))+`
+    <label>Search medicine database (brand or generic)</label>
+    <input id="med-search" placeholder="e.g. Crocin, Metformin, Shelcal…" autocomplete="off">
+    <div id="med-search-area" style="margin-top:.8rem">${loadingHTML("Loading suggestions…")}</div>
+    <hr style="border:none;border-top:1px solid var(--line);margin:1rem 0">
+    <button class="btn ghost block" id="med-custom">✏️ Not found? Add custom medicine</button>`,true);
+  let timer=null,lastQ="__init__";
+  const area=()=>$("#med-search-area");
+  async function search(q){
+    if(q===lastQ) return; lastQ=q;
+    try{
+      const r=await api(`/api/catalog?q=${encodeURIComponent(q)}`);
+      if(!area()) return;
+      if(!q){
+        const fam=r.family||[],freq=r.frequent||[],cats=r.categories||[];
+        area().innerHTML=`
+          ${fam.length?`<div class="small b">Used by family</div><div>${fam.map(x=>`<button class="chip tap" data-cat-id="${esc(x.id)}" data-cat='${esc(JSON.stringify(x))}'>${esc(x.brand)} ${esc(x.strength||"")}</button>`).join("")}</div>`:""}
+          ${freq.length?`<div class="small b" style="margin-top:.5rem">Common medicines</div><div>${freq.map(x=>`<button class="chip tap" data-cat='${esc(JSON.stringify(x))}'>${esc(x.brand)} ${esc(x.strength||"")}</button>`).join("")}</div>`:""}
+          ${cats.length?`<div class="small b" style="margin-top:.5rem">Browse by category</div><div>${cats.map(c=>`<button class="chip tap grey" data-category="${esc(typeof c==="string"?c:c.name)}">${esc(typeof c==="string"?c:c.name)}${typeof c==="object"&&c.count?" ("+c.count+")":""}</button>`).join("")}</div>`:""}
+          <p class="small">${r.total||r.count||0} medicines in database. Start typing to search.</p>`;
+      }else{
+        const res=r.results||[];
+        area().innerHTML=res.length?`<div class="search-results">${res.map(x=>`
+          <button class="res" data-cat='${esc(JSON.stringify(x))}'>
+            <span><span class="b" style="font-size:1.05rem">${esc(x.brand)}</span> ${esc(x.strength||"")}
+            <span class="small" style="display:block">${esc(x.generic||"")} · ${esc(x.form||"")}${x.category?" · "+esc(x.category):""}${x.custom?" · custom":""}</span></span>
+            ${(x.taken_by||[]).length?`<span class="chip">Taken by ${x.taken_by.map(esc).join(", ")}</span>`:""}
+          </button>`).join("")}</div>`
+          :`<p class="muted">No match for “${esc(q)}”. Use “Add custom medicine” below — it can be saved to the database for next time.</p>`;
+      }
+      wireCatButtons();
+    }catch(e){if(area())area().innerHTML=`<p class="muted">${esc(e.message)}</p>`;}
+  }
+  function wireCatButtons(){
+    $$("[data-cat]").forEach(b=>b.onclick=()=>{
+      let x={};try{x=JSON.parse(b.dataset.cat);}catch(e){}
+      openModal(modalHead("Add medicine"+(m?" — "+m.name:""))+
+        `<p class="small">Details filled from database — check quantity, timings and stock.</p>`+
+        medicineFormHTML({name:x.brand,generic:x.generic,strength:x.strength,form:x.form,catalog_id:x.id}),true);
+      wireMedicineForm(memberId,null);
+    });
+    $$("[data-category]").forEach(b=>b.onclick=async()=>{
+      area().innerHTML=loadingHTML("Loading…");
+      try{
+        const r=await api(`/api/catalog?category=${encodeURIComponent(b.dataset.category)}`);
+        const res=r.results||[];
+        area().innerHTML=`<div class="small b">${esc(b.dataset.category)} (${res.length})</div>
+          <div class="search-results" style="margin-top:.5rem">${res.map(x=>`
+          <button class="res" data-cat='${esc(JSON.stringify(x))}'><span><span class="b">${esc(x.brand)}</span> ${esc(x.strength||"")}
+          <span class="small" style="display:block">${esc(x.generic||"")} · ${esc(x.form||"")}</span></span></button>`).join("")}</div>`;
+        wireCatButtons();
+      }catch(e){toast(e.message,true);}
+    });
+  }
+  const input=$("#med-search");
+  input.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>search(input.value.trim()),300);};
+  input.focus();
+  search("");
+  $("#med-custom").onclick=()=>{
+    openModal(modalHead("Custom medicine"+(m?" — "+m.name:""))+medicineFormHTML({_custom:true,name:input.value.trim()}),true);
+    wireMedicineForm(memberId,null);
+  };
+}
+function editMedicineModal(memberId,med){
+  openModal(modalHead("Edit medicine")+medicineFormHTML(med),true);
+  wireMedicineForm(memberId,med.id);
+}
+
+/* ============================== Visits / test dues / timeline / documents ============================== */
+function renderVisitsTab(body,m,data){
+  const visits=[...data.visits].sort((a,b)=>String(b.visit_date||b.date).localeCompare(String(a.visit_date||a.date)));
+  body.innerHTML=`
+  <button class="btn block" data-act="add-visit" data-id="${esc(m.id)}">＋ Add Doctor Visit</button>
+  <div style="height:.85rem"></div>
+  ${visits.length?visits.map(v=>`<div class="card">
+    <div class="row between"><div class="grow">
+      <span class="b">${esc(v.doctor||"Doctor visit")}</span>${v.hospital?" · "+esc(v.hospital):""}
+      <div class="small">${esc(fmtDate(v.visit_date||v.date))}${v.reason?" · "+esc(v.reason):""}</div>
+      ${v.diagnosis?`<div><span class="small b">Diagnosis:</span> ${esc(v.diagnosis)}</div>`:""}
+      ${v.prescription?`<div><span class="small b">Prescription:</span> ${esc(v.prescription)}</div>`:""}
+      ${v.notes?`<div class="muted">${esc(v.notes)}</div>`:""}
+      ${v.next_visit?`<span class="chip amber">Next visit ${esc(fmtDate(v.next_visit))}</span>`:""}
+    </div>
+    <button class="btn plain sm" data-act="visit-del" data-id="${esc(v.id)}" data-mid="${esc(m.id)}" aria-label="Delete visit">🗑</button></div>
+  </div>`).join(""):`<div class="card">${emptyHTML("🩺","No doctor visits recorded","Add visits to keep diagnosis and prescription history together.")}</div>`}
+  <div class="card"><div class="row between"><h3 style="margin:0">Tests due</h3>
+    <button class="btn ghost sm" data-act="add-testdue" data-id="${esc(m.id)}">＋ Add test due</button></div>
+    ${data.testDues.length?data.testDues.map(td=>testDueHTML(td,true)).join(""):`<p class="muted">No repeat tests scheduled.</p>`}
+  </div>`;
+}
+function addVisitModal(memberId){
+  openModal(modalHead("Add doctor visit")+`
+  <form id="visit-form">
+    <div class="grid2">
+      <div><label>Date</label><input name="visit_date" type="date" value="${todayStr()}" required></div>
+      <div><label>Doctor</label><input name="doctor" placeholder="Dr. Sharma"></div>
+    </div>
+    <div class="grid2">
+      <div><label>Hospital / clinic</label><input name="hospital"></div>
+      <div><label>Reason</label><input name="reason" placeholder="Fever, diabetes review…"></div>
+    </div>
+    <label>Diagnosis</label><input name="diagnosis">
+    <label>Prescription / advice</label><textarea name="prescription" rows="3"></textarea>
+    <label>Notes</label><textarea name="notes" rows="2"></textarea>
+    <label>Next visit date</label><input name="next_visit" type="date">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save visit</button>
+  </form>`);
+  $("#visit-form").onsubmit=async e=>{
+    e.preventDefault();
+    await guard(async()=>{
+      await api(`/api/members/${memberId}/visits`,{method:"POST",body:cleanEmpty(formData(e.target))});
+      toast("Visit saved ✓");invalidate(memberId);closeModal();
+      state.memberTab="visits";go("member",{memberId});
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+function addTestDueModal(memberId){
+  openModal(modalHead("Add test due")+`
+  <form id="td-form">
+    <label>Test name</label><input name="title" required placeholder="HbA1c, Lipid profile, Eye check…">
+    <label>Due date</label><input name="due_date" type="date" required value="${todayStr()}">
+    <label>Repeat</label><select name="repeat">
+      <option value="">One time</option><option value="monthly">Every month</option>
+      <option value="3_months">Every 3 months</option><option value="6_months">Every 6 months</option>
+      <option value="yearly">Every year</option></select>
+    <label>Note</label><input name="note" placeholder="Fasting required, etc.">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save test due</button>
+  </form>`);
+  $("#td-form").onsubmit=async e=>{
+    e.preventDefault();
+    await guard(async()=>{
+      await api(`/api/members/${memberId}/test-dues`,{method:"POST",body:cleanEmpty(formData(e.target))});
+      toast("Test due saved ✓");invalidate(memberId);await refreshDash();closeModal();render();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+function timelineHTML(m,data){
+  const items=[];
+  data.reports.forEach(r=>items.push({date:r.report_date,ico:"🧪",
+    title:`Lab report${r.lab_name?" · "+r.lab_name:""}`,
+    sub:`${r.value_count||0} values${r.abnormal_count?`, ${r.abnormal_count} abnormal`:", all normal"}`}));
+  data.visits.forEach(v=>items.push({date:v.visit_date||v.date,ico:"🩺",
+    title:`Doctor visit${v.doctor?" · "+v.doctor:""}`,sub:[v.reason,v.diagnosis].filter(Boolean).join(" · ")}));
+  data.medicines.forEach(x=>{
+    if(x.start_date) items.push({date:x.start_date,ico:"💊",title:`Started ${x.name} ${x.strength||""}`,sub:(x.timings||[]).join(", ")});
+    if(x.stop_date) items.push({date:x.stop_date,ico:"⏹️",title:`Stopped ${x.name} ${x.strength||""}`,sub:""});
+  });
+  const vitals=[...(data.vitals.vitals||[])].sort((a,b)=>String(a.recorded_at).localeCompare(String(b.recorded_at)));
+  vitals.forEach((v,i)=>{
+    const prev=vitals[i-1];
+    const milestone=i===0||String(v.recorded_at).slice(0,7)!==String(prev.recorded_at).slice(0,7);
+    if(milestone) items.push({date:String(v.recorded_at).slice(0,10),ico:"❤️",title:vitalLabel(v),sub:"Vitals reading"});
+  });
+  data.testDues.filter(t=>t.done).forEach(t=>items.push({date:t.done_date||t.due_date,ico:"✅",
+    title:`Test done: ${t.title||t.test_name||"Test"}`,sub:""}));
+  items.sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
+  return `<div class="card"><h3 style="margin-top:0">Health timeline — ${esc(m.name)}</h3>
+    ${items.length?`<div class="timeline">${items.map(it=>`<div class="tl-item">
+      <span class="small b">${esc(fmtDate(it.date))}</span>
+      <div>${it.ico} <span class="b">${esc(it.title)}</span></div>
+      ${it.sub?`<div class="small">${esc(it.sub)}</div>`:""}
+    </div>`).join("")}</div>`
+    :emptyHTML("🕐","Nothing yet","Reports, visits, medicines and vitals will appear here in order.")}
+  </div>`;
+}
+async function renderDocuments(body,owner){
+  const qs=owner.member_id?`member_id=${owner.member_id}`:`pet_id=${owner.pet_id}`;
+  body.innerHTML=loadingHTML("Loading documents…");
+  let docs=[];
+  try{const r=await api(`/api/documents?${qs}`);docs=Array.isArray(r)?r:((r&&r.documents)||[]);}catch(e){body.innerHTML=`<div class="card">${emptyHTML("⚠️","Could not load documents",e.message)}</div>`;return;}
+  body.innerHTML=`
+  <div class="card"><h3 style="margin-top:0">Documents</h3>
+    <p class="small">Prescriptions, discharge summaries, insurance papers, vaccination cards — stored only on your ZimaOS.</p>
+    <form id="doc-form">
+      <label>Title</label><input name="title" placeholder="e.g. Discharge summary, Eye prescription">
+      <label>File (PDF or photo)</label><input name="file" type="file" accept=".pdf,image/*" required>
+      <div style="height:.8rem"></div>
+      <button class="btn block" type="submit">Upload document</button>
+    </form>
+  </div>
+  <div class="card">
+    ${(docs||[]).length?docs.map(d=>`<div class="row between" style="padding:.6rem 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><span class="b">📄 ${esc(d.title||d.original_name||"Document")}</span>
+      <div class="small">${esc(fmtDate(d.created_at||d.uploaded_at||d.date))}${d.original_name&&d.title?" · "+esc(d.original_name):""}</div></div>
+      <a class="btn ghost sm" href="/api/documents/${esc(d.id)}/file" target="_blank" rel="noopener">Open</a>
+      <button class="btn plain sm" data-act="doc-del" data-id="${esc(d.id)}" aria-label="Delete document">🗑</button>
+    </div>`).join(""):emptyHTML("📁","No documents yet","Upload prescriptions and important papers here.")}
+  </div>`;
+  $("#doc-form",body).onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    if(owner.member_id)fd.append("member_id",owner.member_id);
+    if(owner.pet_id)fd.append("pet_id",owner.pet_id);
+    await guard(async()=>{
+      await api("/api/documents",{method:"POST",body:fd});
+      toast("Document uploaded ✓");render();
+    },e.target.querySelector("button"),"Uploading…").catch(()=>{});
+  };
+}
+
+/* ============================== Medicine database ============================== */
+async function renderCatalog(main){
+  main.innerHTML=topbarHTML()+`<h1>📚 Medicine Database</h1>
+  <div class="card">
+    <label>Search brand or generic</label>
+    <input id="cat-search" placeholder="e.g. Crocin, Paracetamol…" autocomplete="off">
+    <div id="cat-cats" style="margin-top:.6rem"></div>
+    <div class="row between" style="margin-top:.6rem">
+      <span class="small" id="cat-count"></span>
+      <button class="btn ghost sm" id="cat-add">＋ Add custom medicine</button>
+    </div>
+  </div>
+  <div id="cat-results">${loadingHTML()}</div>`;
+  let category="",timer=null;
+  async function load(){
+    const q=$("#cat-search").value.trim();
+    const el=$("#cat-results");el.innerHTML=loadingHTML("Searching…");
+    try{
+      const r=await api(`/api/catalog?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`);
+      $("#cat-count").textContent=`Showing ${(r.results||[]).length} of ${r.count!=null?r.count:(r.total||0)}${r.total&&r.count!==r.total?` (database total ${r.total})`:""}`;
+      const cats=r.categories||[];
+      $("#cat-cats").innerHTML=cats.length?`<button class="chip tap ${!category?"on":"grey"}" data-cat-filter="">All</button>`+
+        cats.map(c=>{const name=typeof c==="string"?c:c.name;
+          return `<button class="chip tap ${category===name?"on":"grey"}" data-cat-filter="${esc(name)}">${esc(name)}${typeof c==="object"&&c.count?" ("+c.count+")":""}</button>`;}).join(""):"";
+      $$("[data-cat-filter]").forEach(b=>b.onclick=()=>{category=b.dataset.catFilter;load();});
+      const res=r.results||[];
+      el.innerHTML=res.length?`<div class="card" style="padding:.4rem 1rem">${res.map(x=>`
+        <div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
+          <div class="grow"><span class="b" style="font-size:1.05rem">${esc(x.brand)}</span> ${esc(x.strength||"")}
+            <div class="small">${esc(x.generic||"")} · ${esc(x.form||"")}${x.category?" · "+esc(x.category):""}${x.custom?" · custom":""}</div>
+            ${(x.taken_by||[]).length?`<span class="chip">Taken by ${x.taken_by.map(esc).join(", ")}</span>`:""}</div>
+          ${x.custom&&isAdmin()?`<button class="btn plain sm" data-act="catalog-del" data-id="${esc(x.id)}" aria-label="Delete custom medicine">🗑</button>`:""}
+        </div>`).join("")}</div>`
+        :`<div class="card">${emptyHTML("🔍","No medicines found","Try another spelling, or add it as a custom medicine.")}</div>`;
+    }catch(e){el.innerHTML=`<div class="card">${emptyHTML("⚠️","Search failed",e.message)}</div>`;}
+  }
+  $("#cat-search").oninput=()=>{clearTimeout(timer);timer=setTimeout(load,300);};
+  $("#cat-add").onclick=()=>{
+    openModal(modalHead("Add custom medicine to database")+`
+    <form id="cat-form">
+      <div class="grid2"><div><label>Brand name</label><input name="brand" required></div>
+      <div><label>Strength</label><input name="strength" placeholder="500 mg"></div></div>
+      <div class="grid2"><div><label>Generic / salt</label><input name="generic"></div>
+      <div><label>Form</label><select name="form">${["Tablet","Capsule","Syrup","Injection","Inhaler","Drops","Cream","Powder","Other"].map(f=>`<option>${f}</option>`).join("")}</select></div></div>
+      <label>Category</label><input name="category" placeholder="Diabetes, BP, Pain relief…">
+      <div style="height:.9rem"></div>
+      <button class="btn block" type="submit">Save to database</button>
+    </form>`);
+    $("#cat-form").onsubmit=async e=>{
+      e.preventDefault();
+      await guard(async()=>{
+        await api("/api/catalog",{method:"POST",body:cleanEmpty(formData(e.target))});
+        toast("Saved to database ✓");closeModal();load();
+      },e.target.querySelector("button"),"Saving…").catch(()=>{});
+    };
+  };
+  load();
+}
+
+/* ============================== Pets ============================== */
+async function renderPets(main){
+  if(!state.dash) await loadDashboard();
+  const pets=(state.dash.pets||[]);
+  main.innerHTML=topbarHTML()+`
+  <div class="row between"><h1 style="margin:0">🐾 Pets</h1>
+  <button class="btn" data-act="add-pet">＋ Add Pet</button></div>
+  <div style="height:.85rem"></div>
+  ${pets.filter(p=>!p.archived).length?pets.filter(p=>!p.archived).map(petCardHTML).join("")
+    :`<div class="card">${emptyHTML("🐶","No pets yet","Add your dog to track vaccinations, deworming, vet visits and weight.")}</div>`}
+  ${pets.some(p=>p.archived)?`<h3>Archived</h3>${pets.filter(p=>p.archived).map(petCardHTML).join("")}`:""}`;
+}
+const PET_TABS=[["overview","Overview"],["vaccination","Vaccinations"],["deworming","Deworming & Tick"],
+  ["vet_visit","Vet Visits"],["medicine","Medicines"],["weight","Weight & Notes"],["documents","Documents"],["timeline","Timeline"]];
+async function petLogs(id){
+  const key="pet"+id;
+  if(state.cache[key]) return state.cache[key];
+  const lr=await api(`/api/pets/${id}/logs`).catch(()=>[]);const logs=Array.isArray(lr)?lr:((lr&&lr.logs)||[]);
+  state.cache[key]=logs||[];return state.cache[key];
+}
+async function renderPet(main,id){
+  if(!state.dash) await loadDashboard();
+  let p=petById(id);
+  if(!p){
+    try{const all=await api("/api/pets");p=((Array.isArray(all)?all:((all&&all.pets)||[]))).find(x=>String(x.id)===String(id));}catch(e){}
+  }
+  if(!p){main.innerHTML=topbarHTML()+`<div class="card">${emptyHTML("🔍","Pet not found","")}<button class="btn block" data-act="nav" data-nav="pets">All pets</button></div>`;return;}
+  main.innerHTML=topbarHTML()+`
+    <div class="row"><button class="icon-btn" data-act="nav" data-nav="pets" aria-label="Back">←</button>
+      <div class="avatar pet">🐶</div>
+      <div class="grow"><h1 style="margin:0">${esc(p.name)}</h1>
+      <div class="small">${[p.species,p.breed,ageFromDob(p.dob),p.sex].filter(Boolean).map(esc).join(" · ")}</div></div>
+      ${p.next_due?`<span class="chip ${p.next_due.overdue?"red":"amber"}">${esc(p.next_due.title)} · ${esc(fmtDate(p.next_due.date))}</span>`:""}
+    </div>
+    <div class="tabs" style="margin-top:.8rem">${PET_TABS.map(([k,l])=>
+      `<button class="${state.petTab===k?"on":""}" data-act="pet-tab" data-tab="${k}">${l}</button>`).join("")}</div>
+    <div id="pet-body">${loadingHTML()}</div>`;
+  const body=$("#pet-body"),tab=state.petTab;
+  const logs=await petLogs(id);
+  if(state.route.name!=="pet"||String(state.route.petId)!==String(id)||state.petTab!==tab) return;
+  if(tab==="overview") body.innerHTML=petOverviewHTML(p,logs);
+  else if(tab==="documents") await renderDocuments(body,{pet_id:id});
+  else if(tab==="timeline") body.innerHTML=petTimelineHTML(p,logs);
+  else if(tab==="weight") body.innerHTML=petWeightHTML(p,logs);
+  else body.innerHTML=petLogTabHTML(p,logs,tab);
+}
+function petDueChip(log){
+  if(!log.next_due) return "";
+  const overdue=log.next_due<todayStr();
+  const soon=!overdue&&log.next_due<=new Date(Date.now()+14*864e5).toISOString().slice(0,10);
+  return `<span class="chip ${overdue?"red":soon?"amber":"green"}">Next due ${esc(fmtDate(log.next_due))}${overdue?" · overdue":""}</span>`;
+}
+function petOverviewHTML(p,logs){
+  const upcoming=logs.filter(l=>l.next_due).sort((a,b)=>String(a.next_due).localeCompare(String(b.next_due))).slice(0,5);
+  const kv=(k,v)=>`<div class="kv"><span class="muted">${k}</span><span class="b">${esc(v||"—")}</span></div>`;
+  return `
+  <div class="card"><h3 style="margin-top:0">Profile</h3>
+    ${kv("Breed",p.breed)}${kv("Sex",p.sex)}${kv("Date of birth",p.dob?fmtDate(p.dob):null)}
+    ${kv("Weight",p.weight!=null?num(p.weight)+" kg":null)}${kv("Colour",p.colour)}
+    ${kv("Microchip",p.microchip)}${kv("Neutered",p.neutered==null?null:(p.neutered?"Yes":"No"))}
+    ${kv("Allergies",p.allergies)}${kv("Conditions",p.conditions)}${kv("Food",p.food)}
+    ${kv("Vet",[p.vet_name,p.vet_phone].filter(Boolean).join(" · "))}
+    ${kv("Emergency vet",p.emergency_vet)}
+    <div class="row" style="margin-top:.8rem">
+      <button class="btn ghost" data-act="edit-pet" data-id="${esc(p.id)}">✏️ Edit pet</button>
+      ${isAdmin()?`<button class="btn plain" data-act="del-pet" data-id="${esc(p.id)}">🗑 Delete pet</button>`:""}
+    </div>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Upcoming due</h3>
+    ${upcoming.length?upcoming.map(l=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+      <span><b>${esc(l.title)}</b> <span class="small">${esc(logTypeLabel(l.log_type))} · last ${esc(fmtDate(l.log_date))}</span></span>
+      ${petDueChip(l)}</div>`).join("")
+    :`<p class="muted">Nothing due. Add vaccination / deworming records with next-due dates and reminders will show here.</p>`}
+  </div>
+  <div class="grid2">
+    <button class="btn ghost" data-act="pet-tab" data-tab="vaccination">💉 Vaccinations</button>
+    <button class="btn ghost" data-act="pet-tab" data-tab="deworming">🪱 Deworming &amp; Tick</button>
+    <button class="btn ghost" data-act="pet-tab" data-tab="vet_visit">🩺 Vet Visits</button>
+    <button class="btn ghost" data-act="pet-tab" data-tab="weight">⚖️ Weight &amp; Notes</button>
+  </div>`;
+}
+function logTypeLabel(t){
+  return {vaccination:"Vaccination",deworming:"Deworming",tick:"Tick/Flea",vet_visit:"Vet visit",
+    medicine:"Medicine",weight:"Weight",note:"Note"}[t]||t||"Log";
+}
+const VACCINES=["Anti-rabies","DHPPiL 9-in-1","Corona","Kennel cough","DHPPiL + Lepto","Parvo"];
+const DEWORM_SUGGEST=["Drontal Plus","Kiwof","Canworm","Bravecto (tick)","Simparica (tick)","NexGard (tick)","Frontline spot-on"];
+function petLogTabHTML(p,logs,tab){
+  const types=tab==="deworming"?["deworming","tick"]:[tab];
+  const list=logs.filter(l=>types.includes(l.log_type))
+    .sort((a,b)=>String(b.log_date).localeCompare(String(a.log_date)));
+  const titles={vaccination:"💉 Vaccinations",deworming:"🪱 Deworming & Tick",vet_visit:"🩺 Vet Visits",medicine:"💊 Medicines"};
+  return `
+  <button class="btn block" data-act="add-pet-log" data-id="${esc(p.id)}" data-type="${tab}">＋ Add ${esc(titles[tab].replace(/^[^ ]+ /,""))} record</button>
+  <div style="height:.85rem"></div>
+  ${list.length?list.map(l=>{
+    const d=l.details||{};
+    return `<div class="card"><div class="row between"><div class="grow">
+      <span class="b">${esc(l.title)}</span> ${petDueChip(l)}
+      <div class="small">${esc(logTypeLabel(l.log_type))} · ${esc(fmtDate(l.log_date))}</div>
+      ${Object.entries(d).filter(([,v])=>v!=null&&v!=="").map(([k,v])=>
+        `<div class="small"><b>${esc(k.replace(/_/g," "))}:</b> ${esc(v)}</div>`).join("")}
+    </div>
+    <button class="btn plain sm" data-act="pet-log-del" data-id="${esc(l.id)}" data-pid="${esc(p.id)}" aria-label="Delete record">🗑</button></div></div>`;
+  }).join(""):`<div class="card">${emptyHTML("🐾","No records yet","Add the first record with the button above.")}</div>`}`;
+}
+function petWeightHTML(p,logs){
+  const weights=logs.filter(l=>l.log_type==="weight"&&(l.details&&l.details.weight!=null||l.weight!=null))
+    .sort((a,b)=>String(a.log_date).localeCompare(String(b.log_date)));
+  const notes=logs.filter(l=>l.log_type==="note").sort((a,b)=>String(b.log_date).localeCompare(String(a.log_date)));
+  const pts=weights.map(l=>({x:shortDate(l.log_date),y:Number((l.details||{}).weight!=null?l.details.weight:l.weight)}));
+  return `
+  <div class="grid2">
+    <button class="btn" data-act="add-pet-log" data-id="${esc(p.id)}" data-type="weight">⚖️ Add weight</button>
+    <button class="btn ghost" data-act="add-pet-log" data-id="${esc(p.id)}" data-type="note">📝 Add note</button>
+  </div><div style="height:.85rem"></div>
+  <div class="card"><h3 style="margin-top:0">Weight (kg)${p.weight!=null?` — current ${num(p.weight)} kg`:""}</h3>
+    ${pts.length?lineChart(pts,{unit:"kg"}):`<p class="muted">Add weight entries to see the trend.</p>`}
+    ${[...weights].reverse().map(l=>`<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
+      <span><b>${num((l.details||{}).weight!=null?l.details.weight:l.weight)} kg</b> <span class="small">${esc(fmtDate(l.log_date))}${l.title&&l.title!=="Weight"?" · "+esc(l.title):""}</span></span>
+      <button class="btn plain sm" data-act="pet-log-del" data-id="${esc(l.id)}" data-pid="${esc(p.id)}" aria-label="Delete">🗑</button></div>`).join("")}
+  </div>
+  <div class="card"><h3 style="margin-top:0">Notes</h3>
+    ${notes.length?notes.map(l=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><b>${esc(l.title)}</b><div class="small">${esc(fmtDate(l.log_date))}</div>
+      ${(l.details||{}).note?`<div>${esc(l.details.note)}</div>`:""}</div>
+      <button class="btn plain sm" data-act="pet-log-del" data-id="${esc(l.id)}" data-pid="${esc(p.id)}" aria-label="Delete">🗑</button></div>`).join("")
+    :`<p class="muted">No notes yet — food changes, behaviour, anything useful.</p>`}
+  </div>`;
+}
+function petTimelineHTML(p,logs){
+  const items=[...logs].sort((a,b)=>String(b.log_date).localeCompare(String(a.log_date)));
+  const ico={vaccination:"💉",deworming:"🪱",tick:"🕷️",vet_visit:"🩺",medicine:"💊",weight:"⚖️",note:"📝"};
+  return `<div class="card"><h3 style="margin-top:0">Timeline — ${esc(p.name)}</h3>
+  ${items.length?`<div class="timeline">${items.map(l=>`<div class="tl-item">
+    <span class="small b">${esc(fmtDate(l.log_date))}</span>
+    <div>${ico[l.log_type]||"🐾"} <span class="b">${esc(l.title)}</span> <span class="small">${esc(logTypeLabel(l.log_type))}</span> ${petDueChip(l)}</div>
+  </div>`).join("")}</div>`:emptyHTML("🕐","Nothing yet","Vaccinations, vet visits and weight entries will appear here.")}
+  </div>`;
+}
+function petFormModal(pet){
+  const p=pet||{};
+  openModal(modalHead(pet?"Edit pet":"Add pet")+`
+  <form id="pet-form">
+    <div class="grid2">
+      <div><label>Name</label><input name="name" required value="${esc(p.name||"")}" placeholder="Bruno"></div>
+      <div><label>Species</label><select name="species">${["Dog","Cat","Other"].map(s=>`<option ${p.species===s?"selected":""}>${s}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid2">
+      <div><label>Breed</label><input name="breed" value="${esc(p.breed||"")}" placeholder="Labrador, Indie…"></div>
+      <div><label>Sex</label><select name="sex"><option value="">—</option>${["Male","Female"].map(s=>`<option ${p.sex===s?"selected":""}>${s}</option>`).join("")}</select></div>
+    </div>
+    <div class="grid2">
+      <div><label>Date of birth (approx ok)</label><input name="dob" type="date" value="${esc(String(p.dob||"").slice(0,10))}"></div>
+      <div><label>Weight (kg)</label><input name="weight" type="number" step="0.1" inputmode="decimal" value="${esc(p.weight==null?"":p.weight)}"></div>
+    </div>
+    <div class="grid2">
+      <div><label>Colour</label><input name="colour" value="${esc(p.colour||"")}"></div>
+      <div><label>Microchip no.</label><input name="microchip" value="${esc(p.microchip||"")}"></div>
+    </div>
+    <div class="setting-row"><div class="b">Neutered / spayed</div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="neutered" ${p.neutered?"checked":""}><span class="track"></span></label></div>
+    <label>Allergies</label><input name="allergies" value="${esc(p.allergies||"")}">
+    <label>Conditions</label><input name="conditions" value="${esc(p.conditions||"")}">
+    <label>Food</label><input name="food" value="${esc(p.food||"")}" placeholder="Brand, quantity, timings">
+    <div class="grid2">
+      <div><label>Vet name</label><input name="vet_name" value="${esc(p.vet_name||"")}"></div>
+      <div><label>Vet phone</label><input name="vet_phone" inputmode="tel" value="${esc(p.vet_phone||"")}"></div>
+    </div>
+    <label>Emergency vet</label><input name="emergency_vet" value="${esc(p.emergency_vet||"")}" placeholder="24×7 hospital + phone">
+    ${pet?`<div class="setting-row"><div><div class="b">Archived</div><div class="small">Hide from home (record kept)</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="archived" ${p.archived?"checked":""}><span class="track"></span></label></div>`:""}
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">${pet?"Save changes":"Add pet"}</button>
+  </form>`,true);
+  $("#pet-form").onsubmit=async e=>{
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    d.neutered=!!e.target.querySelector("[name=neutered]").checked;
+    const arch=e.target.querySelector("[name=archived]");if(arch)d.archived=arch.checked;
+    if(d.weight!=null)d.weight=Number(d.weight);
+    await guard(async()=>{
+      let id=pet&&pet.id;
+      if(pet) await api(`/api/pets/${pet.id}`,{method:"PUT",body:d});
+      else{const r=await api("/api/pets",{method:"POST",body:d});id=r&&(r.id||(r.pet&&r.pet.id));}
+      toast("Pet saved ✓");await refreshDash();closeModal();
+      if(id)go("pet",{petId:id});else go("pets");
+    },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
+  };
+}
+function petLogModal(petId,type){
+  const isVax=type==="vaccination",isDew=type==="deworming",isVet=type==="vet_visit",
+        isMed=type==="medicine",isWeight=type==="weight",isNote=type==="note";
+  const title=isVax?"Add vaccination":isDew?"Add deworming / tick":isVet?"Add vet visit":
+              isMed?"Add pet medicine":isWeight?"Add weight":"Add note";
+  openModal(modalHead(title)+`
+  <form id="petlog-form">
+    ${isVax?`<label>Vaccine</label><div>${VACCINES.map(v=>`<button type="button" class="chip tap pick-chip" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>
+      <input name="title" required placeholder="Vaccine name" style="margin-top:.4rem">`:""}
+    ${isDew?`<label>Type</label><select name="log_type"><option value="deworming">Deworming</option><option value="tick">Tick / flea</option></select>
+      <label>Product</label><div>${DEWORM_SUGGEST.map(v=>`<button type="button" class="chip tap pick-chip" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>
+      <input name="title" required placeholder="Product name" style="margin-top:.4rem">`:""}
+    ${isVet?`<label>Reason / title</label><input name="title" required placeholder="Annual checkup, fever, skin issue…">
+      <div class="grid2"><div><label>Vet / clinic</label><input name="d_vet"></div>
+      <div><label>Diagnosis</label><input name="d_diagnosis"></div></div>
+      <label>Treatment / prescription</label><textarea name="d_treatment" rows="2"></textarea>`:""}
+    ${isMed?`<label>Medicine</label><input name="title" required placeholder="Medicine name + strength">
+      <div class="grid2"><div><label>Dose</label><input name="d_dose" placeholder="1 tablet"></div>
+      <div><label>Frequency</label><input name="d_frequency" placeholder="Twice daily, 5 days"></div></div>`:""}
+    ${isWeight?`<label>Weight (kg)</label><input name="d_weight" type="number" step="0.1" inputmode="decimal" required placeholder="24.5">
+      <input type="hidden" name="title" value="Weight">`:""}
+    ${isNote?`<label>Title</label><input name="title" required placeholder="Food change, behaviour…">
+      <label>Note</label><textarea name="d_note" rows="3"></textarea>`:""}
+    ${(isVax||isDew)?`<div class="grid2">
+      <div><label>Batch / brand</label><input name="d_batch"></div>
+      <div><label>Given by / clinic</label><input name="d_clinic"></div></div>`:""}
+    <div class="grid2">
+      <div><label>Date</label><input name="log_date" type="date" value="${todayStr()}" required></div>
+      ${isWeight||isNote?"":`<div><label>Next due date</label><input name="next_due" type="date"></div>`}
+    </div>
+    <label>Notes</label><input name="d_notes">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save record</button>
+  </form>`);
+  $$(".pick-chip").forEach(c=>c.onclick=()=>{
+    $$(".pick-chip").forEach(x=>x.classList.remove("on"));c.classList.add("on");
+    const inp=$("[name=title]");if(inp)inp.value=c.dataset.v;
+  });
+  $("#petlog-form").onsubmit=async e=>{
+    e.preventDefault();const raw=formData(e.target);
+    const details={};
+    Object.keys(raw).forEach(k=>{if(k.startsWith("d_")&&raw[k]!=="")details[k.slice(2)]=raw[k];});
+    if(details.weight!=null)details.weight=Number(details.weight);
+    const body={log_type:raw.log_type||type,title:raw.title,log_date:raw.log_date,
+      next_due:raw.next_due||null,details};
+    await guard(async()=>{
+      await api(`/api/pets/${petId}/logs`,{method:"POST",body});
+      toast("Record saved ✓");delete state.cache["pet"+petId];await refreshDash();closeModal();render();
+    },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
+  };
+}
+
+/* ============================== Reminders ============================== */
+function doseRowHTML(x){
+  const st=x.status||"pending";
+  return `<div class="row between ${st==="taken"||st==="skipped"?"dose-done":""}" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
+    <div class="grow">
+      <span class="b dose-name">${esc(x.medicine)}</span> ${esc(x.strength||"")}
+      <div class="small">${esc(x.member_name)} · ${esc(x.slot)}${x.time?" · "+esc(fmtTime(x.time)):""}${x.qty?" · qty "+esc(x.qty):""}${x.food?" · "+esc(x.food):""}${x.stock!=null?" · stock "+num(x.stock):""}</div>
+      ${x.stock!=null&&Number(x.stock)<=7?`<span class="chip red">Low stock</span>`:""}
+    </div>
+    ${st==="taken"?`<span class="chip green">✓ Taken</span>`:
+      st==="skipped"?`<span class="chip grey">Skipped</span>`:
+      st==="snoozed"?`<span class="chip amber">Snoozed</span>
+        <button class="btn sm" data-act="dose" data-mid="${esc(x.medicine_id)}" data-slot="${esc(x.slot)}" data-action="taken">✓ Taken</button>`:
+      `<div class="row">
+        <button class="btn sm" data-act="dose" data-mid="${esc(x.medicine_id)}" data-slot="${esc(x.slot)}" data-action="taken">✓ Taken</button>
+        <button class="btn plain sm" data-act="dose" data-mid="${esc(x.medicine_id)}" data-slot="${esc(x.slot)}" data-action="snooze">Snooze</button>
+        <button class="btn plain sm" data-act="dose" data-mid="${esc(x.medicine_id)}" data-slot="${esc(x.slot)}" data-action="skip">Skip</button>
+      </div>`}
+  </div>`;
+}
+async function renderReminders(main){
+  main.innerHTML=topbarHTML()+`<h1>🔔 Reminders</h1>${loadingHTML()}`;
+  const r=await api("/api/reminders");
+  const today=r.today||[],overdue=r.overdue||[],upcoming=r.upcoming||[],custom=r.custom||[];
+  const adherence=r.adherence||{};
+  const adhEntries=Array.isArray(adherence)?adherence.map(a=>[a.member_id||a.id,a]):Object.entries(adherence);
+  main.innerHTML=topbarHTML()+`<h1>🔔 Reminders</h1>
+  ${overdue.length?`<div class="card" style="border-color:#fecaca"><h3 style="margin-top:0;color:var(--red)">⚠️ Overdue</h3>
+    ${overdue.map(o=>`<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
+      <span>${esc(o.text||o.title||"Overdue item")}</span><span class="chip red">${esc(fmtDate(o.date))}</span></div>`).join("")}</div>`:""}
+  <div class="card"><h3 style="margin-top:0">Today's doses (${today.filter(x=>x.status==="taken").length}/${today.length} taken)</h3>
+    ${today.length?today.map(doseRowHTML).join(""):`<p class="muted">No doses scheduled today. Add medicines with reminders on.</p>`}
+  </div>
+  <div class="card"><h3 style="margin-top:0">Coming up (next 7 days)</h3>
+    ${upcoming.length?upcoming.map(u=>`<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
+      <span>${esc(u.text||((u.member_name||"")+" — "+(u.medicine||u.title||"")))}${u.slot?" · "+esc(u.slot):""}</span>
+      <span class="chip">${esc(fmtDate(u.date))}${u.time?" "+esc(fmtTime(u.time)):""}</span></div>`).join("")
+    :`<p class="muted">Nothing coming up in the next 7 days.</p>`}
+  </div>
+  ${adhEntries.length?`<div class="card"><h3 style="margin-top:0">Medicine adherence</h3>
+    ${adhEntries.map(([id,a])=>`<div style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+      <div class="row between"><span class="b">${esc(a.name||("Member "+id))}</span>
+      <span class="small">7 days <b>${a.d7!=null?num(a.d7)+"%":"—"}</b> · 30 days <b>${a.d30!=null?num(a.d30)+"%":"—"}</b></span></div>
+      <div class="progress" style="margin-top:.35rem"><div style="width:${Math.max(0,Math.min(100,Number(a.d30)||0))}%;background:${Number(a.d30)>=80?"var(--teal)":Number(a.d30)>=50?"#d97706":"var(--red)"}"></div></div>
+    </div>`).join("")}</div>`:""}
+  <div class="card"><div class="row between"><h3 style="margin:0">Custom reminders</h3>
+    <button class="btn ghost sm" data-act="add-custom-reminder">＋ Add</button></div>
+    ${custom.length?custom.map(c=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><span class="b">${esc(c.title)}</span>
+      <div class="small">${esc(fmtDateTime(c.remind_at))}${c.repeat?" · repeats "+esc(c.repeat):""}</div></div>
+      <button class="btn plain sm" data-act="custom-reminder-del" data-id="${esc(c.id)}" aria-label="Delete reminder">🗑</button></div>`).join("")
+    :`<p class="muted">No custom reminders. Add one for appointments, refills, or anything else.</p>`}
+  </div>
+  <div class="card"><h3 style="margin-top:0">Reminder settings</h3>
+    <div id="rem-settings">${loadingHTML()}</div>
+  </div>
+  <div class="card"><h3 style="margin-top:0">✈️ Telegram reminders</h3>
+    <div id="tg-box">${loadingHTML()}</div>
+  </div>`;
+  renderReminderSettings($("#rem-settings"));
+  renderTelegramBox($("#tg-box"));
+}
+async function renderReminderSettings(el){
+  if(!el)return;
+  const members=visibleMembers();
+  if(!members.length){el.innerHTML=`<p class="muted">Add family members first.</p>`;return;}
+  el.innerHTML=`
+    <label>Member</label>
+    <select id="rs-member">${members.map(m=>`<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("")}</select>
+    <div id="rs-form" style="margin-top:.6rem">${loadingHTML()}</div>`;
+  const load=async()=>{
+    const mid=$("#rs-member").value,box=$("#rs-form");
+    box.innerHTML=loadingHTML();
+    let s={};
+    try{s=await api(`/api/reminders/settings?member_id=${encodeURIComponent(mid)}`)||{};}catch(e){s={};}
+    const times=s.dose_times||s.times||{};
+    const tval=(k,def)=>esc(String(times[k]||s[k+"_time"]||def).slice(0,5));
+    box.innerHTML=`
+    <form id="rs-save">
+      <div class="grid2">
+        <div><label>Morning dose time</label><input type="time" name="morning" value="${tval("morning","08:00")}"></div>
+        <div><label>Afternoon dose time</label><input type="time" name="afternoon" value="${tval("afternoon","13:00")}"></div>
+        <div><label>Evening dose time</label><input type="time" name="evening" value="${tval("evening","18:00")}"></div>
+        <div><label>Night dose time</label><input type="time" name="night" value="${tval("night","21:00")}"></div>
+      </div>
+      <div class="grid2">
+        <div><label>Quiet hours start</label><input type="time" name="quiet_start" value="${esc(String(s.quiet_start||"22:30").slice(0,5))}"></div>
+        <div><label>Quiet hours end</label><input type="time" name="quiet_end" value="${esc(String(s.quiet_end||"06:30").slice(0,5))}"></div>
+      </div>
+      <div class="setting-row"><div><div class="b">Medicine reminders</div><div class="small">Dose reminders for this member</div></div>
+        <label class="switch" style="margin:0"><input type="checkbox" name="enabled" ${s.enabled===false?"":"checked"}><span class="track"></span></label></div>
+      <div class="setting-row"><div><div class="b">Missed-dose alert to admin</div><div class="small">Tell admin on Telegram if a dose is missed</div></div>
+        <label class="switch" style="margin:0"><input type="checkbox" name="missed_to_admin" ${s.missed_to_admin?"checked":""}><span class="track"></span></label></div>
+      <div class="setting-row"><div><div class="b">Test-due reminders</div><div class="small">Remind before repeat tests are due</div></div>
+        <label class="switch" style="margin:0"><input type="checkbox" name="test_due" ${s.test_due===false?"":"checked"}><span class="track"></span></label></div>
+      <div style="height:.7rem"></div>
+      <button class="btn block" type="submit">Save settings</button>
+    </form>`;
+    $("#rs-save").onsubmit=async e=>{
+      e.preventDefault();const d=formData(e.target);
+      const body={member_id:Number(mid)||mid,
+        dose_times:{morning:d.morning,afternoon:d.afternoon,evening:d.evening,night:d.night},
+        quiet_start:d.quiet_start,quiet_end:d.quiet_end,
+        enabled:!!e.target.querySelector("[name=enabled]").checked,
+        missed_to_admin:!!e.target.querySelector("[name=missed_to_admin]").checked,
+        test_due:!!e.target.querySelector("[name=test_due]").checked};
+      await guard(async()=>{
+        await api("/api/reminders/settings",{method:"PUT",body});
+        toast("Reminder settings saved ✓");
+      },e.target.querySelector("button"),"Saving…").catch(()=>{});
+    };
+  };
+  $("#rs-member").onchange=load;load();
+}
+async function renderTelegramBox(el){
+  if(!el)return;
+  let st=null;
+  try{st=await api("/api/telegram/status");}catch(e){el.innerHTML=`<p class="muted">${esc(e.message)}</p>`;return;}
+  const members=st.members||visibleMembers().map(m=>({member_id:m.id,name:m.name,connected:!!m.telegram_connected}));
+  el.innerHTML=`
+    <p>${st.configured?`<span class="chip green">Bot configured ✓</span>`:`<span class="chip amber">Bot not configured yet</span>`}</p>
+    <p class="small">Telegram sends dose reminders with <b>Taken / Snooze</b> buttons to each member's phone — works even when this app is closed. Health data itself stays on your ZimaOS; only reminder text goes to Telegram.</p>
+    ${isAdmin()?`
+      <form id="tg-token-form">
+        <label>${st.configured?"Replace bot token":"Bot token (from @BotFather)"}</label>
+        <input name="token" placeholder="123456789:AA…" autocomplete="off">
+        <div class="small">Create a bot: open Telegram → search <b>@BotFather</b> → send <b>/newbot</b> → copy the token here. Stored only on your ZimaOS.</div>
+        <div class="row" style="margin-top:.7rem">
+          <button class="btn" type="submit">Save token</button>
+          ${st.configured?`<button class="btn plain" type="button" id="tg-token-del">Remove token</button>`:""}
+        </div>
+      </form>`:`<p class="small">Ask the admin to configure the Telegram bot.</p>`}
+    <h3>Members</h3>
+    ${members.length?members.map(m=>`<div class="row between" style="padding:.55rem 0;border-bottom:1px solid var(--line)">
+      <span class="b">${esc(m.name)}</span>
+      <span class="row">${m.connected?`<span class="chip green">Connected ✓</span>`:`<span class="chip grey">Not connected</span>`}
+      ${st.configured?`<button class="btn ghost sm" data-act="telegram-code" data-id="${esc(m.member_id)}" data-name="${esc(m.name)}">Get connect code</button>`:""}</span>
+    </div>`).join(""):`<p class="muted">No members yet.</p>`}`;
+  const form=$("#tg-token-form",el);
+  if(form) form.onsubmit=async e=>{
+    e.preventDefault();const d=formData(e.target);
+    if(!d.token) return toast("Paste the bot token first",true);
+    await guard(async()=>{
+      await api("/api/telegram/token",{method:"POST",body:{token:d.token}});
+      toast("Telegram bot saved ✓");renderTelegramBox(el);
+    },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
+  };
+  const del=$("#tg-token-del",el);
+  if(del) del.onclick=async()=>{
+    if(!await confirmDlg("Remove Telegram bot?","Members will stop receiving Telegram reminders until a token is added again.","Remove"))return;
+    try{await api("/api/telegram/token",{method:"DELETE"});toast("Token removed");renderTelegramBox(el);}
+    catch(e){toast(e.message,true);}
+  };
+}
+async function telegramCodeModal(memberId,name){
+  openModal(modalHead("Connect Telegram"+(name?" — "+name:""))+loadingHTML("Generating code…"));
+  try{
+    const r=await api("/api/telegram/connect-code",{method:"POST",body:{member_id:Number(memberId)||memberId}});
+    openModal(modalHead("Connect Telegram"+(name?" — "+name:""))+`
+      <p>On ${name?esc(name)+"'s":"the member's"} phone:</p>
+      <ol>
+        <li>Open Telegram and search for your family bot.</li>
+        <li>Tap <b>Start</b>.</li>
+        <li>Send this code to the bot:</li>
+      </ol>
+      <div style="text-align:center;font-size:2rem;font-weight:800;letter-spacing:.15em;background:var(--teal-bg);border:2px dashed var(--teal);border-radius:14px;padding:1rem">${esc(r.code||"")}</div>
+      ${r.instructions?`<p class="small">${esc(r.instructions)}</p>`:""}
+      <p class="small">The code is one-time. After connecting, dose reminders arrive with Taken / Snooze buttons.</p>
+      <button class="btn block" data-act="close-modal">Done</button>`);
+  }catch(e){toast(e.message,true);closeModal();}
+}
+function customReminderModal(){
+  const members=visibleMembers(),pets=(state.dash&&state.dash.pets||[]).filter(p=>!p.archived);
+  openModal(modalHead("Add custom reminder")+`
+  <form id="cr-form">
+    <label>Reminder</label><input name="title" required placeholder="Refill Papa's BP medicine, Eye checkup…">
+    <label>Date &amp; time</label><input name="remind_at" type="datetime-local" required value="${nowLocalInput()}">
+    <label>Repeat</label><select name="repeat">
+      <option value="">One time</option><option value="daily">Daily</option><option value="weekly">Weekly</option>
+      <option value="monthly">Monthly</option><option value="yearly">Yearly</option></select>
+    <label>For</label><select name="who">
+      <option value="">Whole family</option>
+      ${members.map(m=>`<option value="m:${esc(m.id)}">${esc(m.name)}</option>`).join("")}
+      ${pets.map(p=>`<option value="p:${esc(p.id)}">🐶 ${esc(p.name)}</option>`).join("")}
+    </select>
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save reminder</button>
+  </form>`);
+  $("#cr-form").onsubmit=async e=>{
+    e.preventDefault();const d=formData(e.target);
+    const body={title:d.title,remind_at:d.remind_at,repeat:d.repeat||null,member_id:null,pet_id:null};
+    if(d.who.startsWith("m:"))body.member_id=Number(d.who.slice(2))||d.who.slice(2);
+    if(d.who.startsWith("p:"))body.pet_id=Number(d.who.slice(2))||d.who.slice(2);
+    await guard(async()=>{
+      await api("/api/custom-reminders",{method:"POST",body});
+      toast("Reminder saved ✓");closeModal();render();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+
+/* ============================== More / members admin ============================== */
+function renderMore(main){
+  const bell=state.dash?Number(state.dash.bell||0):0;
+  const item=(act,ico,label,sub,extra="")=>`
+    <button class="card tap" style="width:100%;text-align:left;display:block;color:var(--text)" data-act="${act}" ${extra}>
+      <div class="row"><span style="font-size:1.4rem">${ico}</span>
+      <div class="grow"><div class="b">${label}</div><div class="small">${sub}</div></div><span>›</span></div>
+    </button>`;
+  main.innerHTML=topbarHTML()+`<h1>More</h1>
+    ${item("nav","🔔","Reminders"+(bell?` (${bell} pending)`:""),"Today's doses, overdue, adherence, Telegram",'data-nav="reminders"')}
+    ${isAdmin()?item("nav","👨‍👩‍👧‍👦","Family Members","Add, edit, archive members and set their logins",'data-nav="members"'):""}
+    ${item("nav","🐾","Pets","Vaccinations, deworming, vet visits, weight",'data-nav="pets"')}
+    ${item("nav","📚","Medicine Database","Search all medicines, add custom ones",'data-nav="catalog"')}
+    <div class="card"><h3 style="margin-top:0">Display</h3>
+      <div class="setting-row"><div><div class="b">🌙 Dark mode</div><div class="small">Easier on eyes at night</div></div>
+        <label class="switch" style="margin:0"><input type="checkbox" id="set-dark" ${darkOn()?"checked":""}><span class="track"></span></label></div>
+      <div class="setting-row"><div><div class="b">🔠 Elder mode</div><div class="small">Big text, big buttons, simple home screen</div></div>
+        <label class="switch" style="margin:0"><input type="checkbox" id="set-elder" ${elderOn()?"checked":""}><span class="track"></span></label></div>
+    </div>
+    ${isAdmin()?`<div class="card"><h3 style="margin-top:0">Backup</h3>
+      <p class="small">Download a full backup of all family records and files. Keep it somewhere safe (pen drive / another disk). Restore is done by the admin on ZimaOS.</p>
+      <a class="btn" href="/api/backup" download>⬇ Download backup</a></div>`:""}
+    <div class="card"><h3 style="margin-top:0">About &amp; privacy</h3>
+      <p class="small">Family Health Central runs <b>only on your ZimaOS at home</b>. Reports, medicines and documents never leave your home network, except Telegram reminder messages if you connect them. This app organises records and reminders — it does not diagnose or replace your doctor. Always confirm abnormal values and medicine changes with your doctor.</p>
+      <div class="kv"><span class="muted">Logged in as</span><span class="b">${esc(state.user.username)}${isAdmin()?" (admin)":""}</span></div>
+    </div>
+    <button class="btn danger block" data-act="logout">🚪 Logout</button>`;
+  $("#set-dark").onchange=e=>{localStorage.setItem("fhc-dark",e.target.checked?"1":"0");applyPrefs();render();};
+  $("#set-elder").onchange=e=>{localStorage.setItem("fhc-elder",e.target.checked?"1":"0");applyPrefs();render();};
+}
+async function renderMembersAdmin(main){
+  if(!state.dash) await loadDashboard();
+  const members=state.dash.members||[];
+  main.innerHTML=topbarHTML()+`
+  <div class="row between"><h1 style="margin:0">👨‍👩‍👧‍👦 Family Members</h1>
+  <button class="btn" data-act="add-member">＋ Add</button></div>
+  <p class="small">Start with your core family (usually 4). Each member can get their own login to see only their records plus pets.</p>
+  <div style="height:.5rem"></div>
+  ${members.length?members.map(m=>`<div class="card" style="${m.archived?"opacity:.6":""}">
+    <div class="row"><div class="avatar">${esc(initials(m.name))}</div>
+      <div class="grow"><span class="b">${esc(m.name)}</span> ${m.archived?`<span class="chip grey">Archived</span>`:""}
+      <div class="small">${[ageFromDob(m.dob),m.sex,m.username?("login: "+m.username):"no login",m.telegram_connected?"Telegram ✓":""].filter(Boolean).map(esc).join(" · ")}</div></div>
+    </div>
+    <div class="row" style="margin-top:.7rem">
+      <button class="btn ghost sm" data-act="open-member" data-id="${esc(m.id)}">Open</button>
+      <button class="btn ghost sm" data-act="edit-member" data-id="${esc(m.id)}">✏️ Edit</button>
+      <button class="btn ghost sm" data-act="member-login" data-id="${esc(m.id)}">🔑 Login</button>
+      <button class="btn plain sm" data-act="archive-member" data-id="${esc(m.id)}" data-archived="${m.archived?"1":""}">${m.archived?"Unarchive":"Archive"}</button>
+      <button class="btn plain sm" data-act="del-member" data-id="${esc(m.id)}">🗑 Delete</button>
+    </div></div>`).join("")
+  :`<div class="card">${emptyHTML("👨‍👩‍👧‍👦","No members yet","Add your family members to begin.")}</div>`}`;
+}
+function memberFormModal(member){
+  const m=member||{};
+  openModal(modalHead(member?"Edit member":"Add family member")+`
+  <form id="member-form">
+    <label>Full name</label><input name="name" required value="${esc(m.name||"")}">
+    <div class="grid2">
+      <div><label>Date of birth</label><input name="dob" type="date" value="${esc(String(m.dob||"").slice(0,10))}"></div>
+      <div><label>Sex</label><select name="sex"><option value="">—</option>
+        ${["Male","Female","Other"].map(s=>`<option ${m.sex===s?"selected":""}>${s}</option>`).join("")}</select></div>
+    </div>
+    <label>Blood group</label><select name="blood_group"><option value="">Unknown</option>
+      ${["A+","A-","B+","B-","AB+","AB-","O+","O-"].map(s=>`<option ${m.blood_group===s?"selected":""}>${s}</option>`).join("")}</select>
+    <label>Allergies</label><input name="allergies" value="${esc(m.allergies||"")}" placeholder="Penicillin, dust, peanuts…">
+    <label>Conditions</label><input name="conditions" value="${esc(m.conditions||"")}" placeholder="Diabetes, BP, thyroid…">
+    <label>Emergency contact</label><input name="emergency_contact" value="${esc(m.emergency_contact||"")}" placeholder="Name + phone number">
+    ${member?`<div class="setting-row"><div><div class="b">Archived</div><div class="small">Hide from home; records kept</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="archived" ${m.archived?"checked":""}><span class="track"></span></label></div>`:""}
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">${member?"Save changes":"Add member"}</button>
+  </form>`,true);
+  $("#member-form").onsubmit=async e=>{
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    const arch=e.target.querySelector("[name=archived]");if(arch)d.archived=arch.checked;
+    await guard(async()=>{
+      let id=member&&member.id;
+      if(member) await api(`/api/members/${member.id}`,{method:"PUT",body:d});
+      else{const r=await api("/api/members",{method:"POST",body:d});id=r&&(r.id||(r.member&&r.member.id));}
+      toast("Member saved ✓");invalidate(id);await refreshDash();closeModal();
+      if(id)go("member",{memberId:id});else render();
+    },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
+  };
+}
+function memberLoginModal(memberId){
+  const m=memberById(memberId);
+  openModal(modalHead("Set login"+(m?" — "+m.name:""))+`
+    <p class="small">This login lets ${m?esc(m.name):"the member"} see <b>only their own records</b> plus pets. ${m&&m.username?`Current username: <b>${esc(m.username)}</b>. Setting again resets the password.`:""}</p>
+    <form id="mlogin-form">
+      <label>Username</label><input name="username" required value="${esc((m&&m.username)||"")}" autocomplete="off">
+      <label>Password</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
+      <div style="height:.9rem"></div>
+      <button class="btn block" type="submit">Save login</button>
+    </form>`);
+  $("#mlogin-form").onsubmit=async e=>{
+    e.preventDefault();
+    await guard(async()=>{
+      await api(`/api/members/${memberId}/login`,{method:"POST",body:formData(e.target)});
+      toast("Login saved ✓");await refreshDash();closeModal();render();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+
+/* ============================== Global actions ============================== */
+document.addEventListener("click",async e=>{
+  const el=e.target.closest("[data-act]");
+  if(!el) return;
+  const act=el.dataset.act,id=el.dataset.id,mid=el.dataset.mid;
+  try{
+    switch(act){
+      case "close-modal": closeModal();break;
+      case "retry": render();break;
+      case "logout": doLogout();break;
+      case "toggle-dark":
+        localStorage.setItem("fhc-dark",darkOn()?"0":"1");applyPrefs();render();break;
+      case "nav": go(el.dataset.nav);break;
+      case "open-member": state.memberTab="overview";go("member",{memberId:id});break;
+      case "open-member-tab": state.memberTab=el.dataset.tab;go("member",{memberId:id});break;
+      case "member-tab": state.memberTab=el.dataset.tab;render();break;
+      case "open-pet": state.petTab="overview";go("pet",{petId:id});break;
+      case "pet-tab": state.petTab=el.dataset.tab;render();break;
+      case "quick": {
+        const q=el.dataset.q;
+        pickMemberThen(q==="upload"?"Upload report for whom?":q==="vital"?"Add reading for whom?":"Add medicine for whom?",
+          memberId=>{
+            if(q==="upload") uploadReportModal(memberId);
+            else if(q==="vital") addVitalModal(memberId,"all");
+            else addMedicineModal(memberId);
+          });
+        break;}
+      case "add-member": memberFormModal(null);break;
+      case "edit-member": memberFormModal(memberById(id));break;
+      case "member-login": memberLoginModal(id);break;
+      case "archive-member": {
+        const m=memberById(id);
+        await api(`/api/members/${id}`,{method:"PUT",body:{archived:!el.dataset.archived}});
+        toast(el.dataset.archived?"Member unarchived":"Member archived");
+        await refreshDash();render();break;}
+      case "del-member": {
+        const m=memberById(id);
+        if(!await confirmDlg("Delete member?",`Delete ${m?m.name:"this member"} and ALL their reports, vitals, medicines and documents? This cannot be undone. Archiving is safer.`,"Delete everything"))break;
+        await api(`/api/members/${id}`,{method:"DELETE"});
+        toast("Member deleted");invalidate(id);await refreshDash();go("members");break;}
+      case "emergency": go("print",{memberId:id,kind:"emergency"});break;
+      case "doctor-summary": go("print",{memberId:id,kind:"doctor"});break;
+      case "upload-report": uploadReportModal(id);break;
+      case "report-detail": reportDetailModal(id);break;
+      case "report-file": window.open(`/api/reports/${id}/file`,"_blank");break;
+      case "report-del":
+        if(!await confirmDlg("Delete report?","The report, its values and original file will be deleted.","Delete"))break;
+        await api(`/api/reports/${id}`,{method:"DELETE"});
+        toast("Report deleted");invalidate(mid);await refreshDash();render();break;
+      case "add-vital": addVitalModal(id,el.dataset.type||"all");break;
+      case "vital-del":
+        if(!await confirmDlg("Delete reading?","This vitals reading will be removed.","Delete"))break;
+        await api(`/api/vitals/${id}`,{method:"DELETE"});
+        toast("Reading deleted");invalidate(mid);await refreshDash();render();break;
+      case "add-medicine": addMedicineModal(id);break;
+      case "close-and-meds":
+        closeModal();state.memberTab="medicines";go("member",{memberId:id});break;
+      case "edit-medicine": {
+        const data=await memberData(mid);
+        const med=data.medicines.find(x=>String(x.id)===String(id));
+        if(med) editMedicineModal(mid,med);break;}
+      case "stop-medicine":
+        if(!await confirmDlg("Stop medicine?","It will move to Past / stopped and reminders will end. History is kept.","Stop medicine"))break;
+        await api(`/api/medicines/${id}/stop`,{method:"POST",body:{}});
+        toast("Medicine stopped");invalidate(mid);await refreshDash();render();break;
+      case "del-medicine":
+        if(!await confirmDlg("Delete medicine?","The medicine record will be deleted. Use Stop instead to keep history.","Delete"))break;
+        await api(`/api/medicines/${id}`,{method:"DELETE"});
+        toast("Medicine deleted");invalidate(mid);await refreshDash();render();break;
+      case "stock":
+        await api(`/api/medicines/${id}/stock`,{method:"POST",body:{delta:Number(el.dataset.delta)}});
+        invalidate(mid);await refreshDash();render();break;
+      case "add-visit": addVisitModal(id);break;
+      case "visit-del":
+        if(!await confirmDlg("Delete visit?","This doctor visit record will be removed.","Delete"))break;
+        await api(`/api/visits/${id}`,{method:"DELETE"});
+        toast("Visit deleted");invalidate(mid);render();break;
+      case "add-testdue": addTestDueModal(id);break;
+      case "testdue-done":
+        await api(`/api/test-dues/${id}/done`,{method:"POST",body:{}});
+        toast("Marked done ✓");state.cache={};await refreshDash();render();break;
+      case "testdue-del":
+        if(!await confirmDlg("Delete test due?","This scheduled test reminder will be removed.","Delete"))break;
+        await api(`/api/test-dues/${id}`,{method:"DELETE"});
+        toast("Deleted");state.cache={};await refreshDash();render();break;
+      case "doc-del":
+        if(!await confirmDlg("Delete document?","The document file will be deleted from ZimaOS.","Delete"))break;
+        await api(`/api/documents/${id}`,{method:"DELETE"});
+        toast("Document deleted");render();break;
+      case "catalog-del":
+        if(!await confirmDlg("Delete custom medicine?","It will be removed from the medicine database. Existing prescriptions are not changed.","Delete"))break;
+        await api(`/api/catalog/${id}`,{method:"DELETE"});
+        toast("Removed from database");render();break;
+      case "add-pet": petFormModal(null);break;
+      case "edit-pet": {
+        let p=petById(id);
+        if(!p){try{const all=await api("/api/pets");p=((Array.isArray(all)?all:((all&&all.pets)||[]))).find(x=>String(x.id)===String(id));}catch(err){}}
+        petFormModal(p||{id});break;}
+      case "del-pet": {
+        const p=petById(id);
+        if(!await confirmDlg("Delete pet?",`Delete ${p?p.name:"this pet"} and all their records? This cannot be undone.`,"Delete everything"))break;
+        await api(`/api/pets/${id}`,{method:"DELETE"});
+        toast("Pet deleted");delete state.cache["pet"+id];await refreshDash();go("pets");break;}
+      case "add-pet-log": petLogModal(id,el.dataset.type);break;
+      case "pet-log-del":
+        if(!await confirmDlg("Delete record?","This pet record will be removed.","Delete"))break;
+        await api(`/api/pet-logs/${id}`,{method:"DELETE"});
+        toast("Record deleted");delete state.cache["pet"+el.dataset.pid];await refreshDash();render();break;
+      case "dose": {
+        el.disabled=true;
+        await api("/api/reminders/dose",{method:"POST",body:{
+          medicine_id:Number(mid)||mid,slot:el.dataset.slot,date:todayStr(),action:el.dataset.action}});
+        toast(el.dataset.action==="taken"?"Marked taken ✓":el.dataset.action==="skip"?"Skipped":"Snoozed — will remind again");
+        await refreshDash();render();break;}
+      case "add-custom-reminder": customReminderModal();break;
+      case "custom-reminder-del":
+        if(!await confirmDlg("Delete reminder?","This custom reminder will be removed.","Delete"))break;
+        await api(`/api/custom-reminders/${id}`,{method:"DELETE"});
+        toast("Reminder deleted");render();break;
+      case "telegram-code": telegramCodeModal(id,el.dataset.name);break;
+      case "telegram-for": {
+        const m=memberById(id);
+        telegramCodeModal(id,m?m.name:"");break;}
+    }
+  }catch(err){
+    toast(err.message||"Something went wrong",true);
+    if(act==="dose") render();
+  }
+});
+
+/* ============================== Boot ============================== */
+(async function boot(){
+  try{
+    const s=await api("/api/status");
+    state.setupNeeded=!!s.setup_needed;
+    state.user=s.user||null;
+    if(state.user) await loadDashboard();
+  }catch(e){
+    $("#main").innerHTML=`<div class="auth-wrap"><div class="auth-logo">❤️</div>
+      <h1>Family Health Central</h1>
+      <div class="card">${emptyHTML("📡","Cannot reach the server","Make sure ZimaOS is on and you are on home Wi-Fi, then reload.")}
+      <button class="btn block" onclick="location.reload()">Reload</button></div></div>`;
+    return;
+  }
+  render();
+})();
+</script>
+</body>
+</html>
