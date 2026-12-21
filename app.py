@@ -571,6 +571,7 @@ def parse_report_text(text):
             rows.append({
                 "parameter": param["key"],
                 "display_name": param["display"],
+                "original_label": m.group(0),
                 "value": value,
                 "unit": unit,
                 "ref_low": ref_low,
@@ -1104,6 +1105,18 @@ def api_dashboard():
 # --------------------------------------------------------------------------
 # Reports
 # --------------------------------------------------------------------------
+
+@app.route("/api/lab-parameters")
+def api_lab_parameters():
+    u, e = require_user()
+    if e:
+        return e
+    return jsonify({"parameters": [
+        {"key": p["key"], "display": p["display"],
+         "aliases": p["aliases"], "unit": p["unit"],
+         "ref_low": p["ref_low"], "ref_high": p["ref_high"]}
+        for p in LAB_PARAMS]})
+
 
 @app.route("/api/reports/extract", methods=["POST"])
 def api_reports_extract():

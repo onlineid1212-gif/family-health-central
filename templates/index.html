@@ -131,8 +131,27 @@ html.elder .tabs button{padding:.7rem 1.2rem;font-size:1rem}
 .switch input:checked + .track:before{transform:translateX(24px)}
 .setting-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.85rem 0;border-bottom:1px solid var(--line)}
 .setting-row:last-child{border-bottom:none}
-.review-row td input{padding:.4rem .45rem;border-radius:8px}
-.review-row.lowconf td{background:var(--amber-bg)}
+/* Lab report review: one card per test so names are never truncated */
+.review-list{display:grid;grid-template-columns:1fr;gap:.7rem;margin-top:.8rem}
+@media(min-width:700px){.review-list{grid-template-columns:1fr 1fr}}
+.review-card{border:1.5px solid var(--line);border-radius:14px;padding:.85rem;background:var(--card);min-width:0}
+.review-card.lowconf{background:var(--amber-bg);border-color:#f59e0b}
+.review-card label{margin:.55rem 0 .25rem}
+.review-card label:first-child{margin-top:0}
+.review-card input{padding:.55rem .65rem;border-radius:9px;min-width:0}
+.review-name{font-weight:700;font-size:1.02rem}
+.review-orig{font-size:.8rem;color:var(--muted);margin-top:.3rem;overflow-wrap:anywhere}
+.review-flag{font-weight:800;white-space:nowrap}
+.review-flag.ok{color:var(--green)}
+.review-del{color:var(--red)}
+/* Saved report values: name full width, details below */
+.value-list{display:flex;flex-direction:column}
+.value-row{padding:.65rem .2rem;border-bottom:1px solid var(--line);min-width:0}
+.value-row:last-child{border-bottom:none}
+.value-row.abn{background:var(--red-bg);border-radius:10px;padding-left:.6rem;padding-right:.6rem}
+.value-name{font-weight:700;overflow-wrap:anywhere;line-height:1.35}
+.value-detail{color:var(--muted);font-size:.9rem;margin-top:.2rem;overflow-wrap:anywhere}
+td.test-name{overflow-wrap:anywhere;min-width:120px}
 .search-results .res{display:flex;justify-content:space-between;gap:.6rem;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:.75rem .9rem;margin-bottom:.5rem;color:var(--text)}
 .search-results .res:hover{border-color:var(--teal)}
 .timeline{border-left:3px solid var(--teal-soft);margin-left:.5rem;padding-left:1.1rem}
@@ -262,6 +281,7 @@ const state={
   memberTab:"overview", petTab:"overview",
   cache:{},                       // per-member fetched data
   review:null,                    // report extraction under review
+  labParams:null,                 // canonical lab parameter list (cached)
   compareSel:[],
 };
 const isAdmin=()=>state.user&&state.user.role==="admin";
@@ -586,10 +606,14 @@ async function fillLatestAbnormal(memberId,data){
     const rep=await api(`/api/reports/${reps[0].id}`);
     const abn=(rep.values||[]).filter(v=>v.flag==="H"||v.flag==="L");
     el.innerHTML=`<div class="small">Latest report · ${esc(fmtDate(rep.report_date))}${rep.lab_name?" · "+esc(rep.lab_name):""}</div>`+
-      (abn.length?`<div class="scroll-x"><table><tr><th>Test</th><th>Value</th><th>Normal range</th><th></th></tr>
-        ${abn.map(v=>`<tr class="abn"><td>${esc(v.display_name||v.parameter)}</td><td class="b">${num(v.value)} ${esc(v.unit||"")}</td>
-        <td>${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</td>
-        <td class="flag-${esc(v.flag)}">${v.flag==="H"?"▲ High":"▼ Low"}</td></tr>`).join("")}</table></div>`
+      (abn.length?`<div class="value-list">
+        ${abn.map(v=>`<div class="value-row abn">
+          <div class="row between" style="align-items:flex-start">
+            <span class="value-name">${esc(v.display_name||v.parameter)}</span>
+            <span class="flag-${esc(v.flag)}">${v.flag==="H"?"▲ High":"▼ Low"}</span>
+          </div>
+          <div class="value-detail"><b>${num(v.value)} ${esc(v.unit||"")}</b> · Normal ${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</div>
+        </div>`).join("")}</div>`
       :`<p style="color:var(--green)" class="b">✓ All values in normal range</p>`);
   }catch(e){el.innerHTML=`<p class="muted">Could not load latest report.</p>`;}
 }
@@ -704,7 +728,7 @@ async function renderPrint(main,r){
     <p>${Object.keys(avg).length?Object.entries(avg).map(([k,v])=>`<span class="chip">${esc(k.replace(/_/g," "))}: <b>${typeof v==="object"?esc(JSON.stringify(v)):num(v)}</b></span>`).join(" "):"No averages yet."}</p>
     <h2>Latest lab report ${reps.length?"· "+esc(fmtDate(reps[0].report_date))+(reps[0].lab_name?" · "+esc(reps[0].lab_name):""):""}</h2>
     ${latestVals.length?`<table><tr><th>Test</th><th>Value</th><th>Unit</th><th>Range</th><th>Flag</th></tr>
-      ${latestVals.map(v=>`<tr class="${v.flag?"abn":""}"><td>${esc(v.display_name||v.parameter)}</td><td class="b">${num(v.value)}</td><td>${esc(v.unit||"")}</td>
+      ${latestVals.map(v=>`<tr class="${v.flag?"abn":""}"><td class="test-name">${esc(v.display_name||v.parameter)}</td><td class="b">${num(v.value)}</td><td>${esc(v.unit||"")}</td>
       <td>${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</td>
       <td class="flag-${esc(v.flag||"")}">${esc(v.flag||"")}</td></tr>`).join("")}</table>`:`<p>No lab reports recorded.</p>`}
     <h2>Recent doctor visits</h2>
@@ -813,8 +837,8 @@ async function compareReports(memberId){
     (newer.values||[]).forEach(v=>mapNew[v.parameter]=v);
     const keys=[...new Set([...Object.keys(mapOld),...Object.keys(mapNew)])];
     openModal(modalHead("Compare reports")+`
-      <div class="scroll-x"><table>
-      <tr><th>Test</th><th>${esc(fmtDate(older.report_date))}</th><th>${esc(fmtDate(newer.report_date))}</th><th>Change</th></tr>
+      <div class="small" style="margin-bottom:.4rem">Older: <b>${esc(fmtDate(older.report_date))}</b> · Newer: <b>${esc(fmtDate(newer.report_date))}</b></div>
+      <div class="value-list">
       ${keys.map(k=>{
         const o=mapOld[k],n=mapNew[k],name=(n||o).display_name||k,unit=(n||o).unit||"";
         let change="—";
@@ -823,9 +847,11 @@ async function compareReports(memberId){
           change=diff===0?"＝ same":(diff>0?`▲ +${num(diff)}`:`▼ ${num(diff)}`);
         }
         const cell=v=>v?`<span class="${v.flag?"flag-"+v.flag:""}">${num(v.value)}${v.flag?" "+v.flag:""}</span>`:"—";
-        return `<tr class="${(n&&n.flag)||(o&&o.flag)?"abn":""}"><td>${esc(name)} <span class="small">${esc(unit)}</span></td>
-          <td>${cell(o)}</td><td class="b">${cell(n)}</td><td>${change}</td></tr>`;
-      }).join("")}</table></div>
+        return `<div class="value-row ${(n&&n.flag)||(o&&o.flag)?"abn":""}">
+          <div class="value-name">${esc(name)} <span class="small">${esc(unit)}</span></div>
+          <div class="value-detail">${esc(fmtDate(older.report_date))}: ${cell(o)} &nbsp;→&nbsp; <b>${esc(fmtDate(newer.report_date))}: ${cell(n)}</b> &nbsp;·&nbsp; ${change}</div>
+        </div>`;
+      }).join("")}</div>
       <p class="small">Red = outside normal range in that report. Always discuss changes with your doctor.</p>`,true);
   }catch(e){toast(e.message,true);closeModal();}
 }
@@ -848,50 +874,170 @@ function uploadReportModal(memberId){
     try{
       const r=await api("/api/reports/extract",{method:"POST",body:fd});
       state.review={memberId,...r};
+      await loadLabParams();
       renderReviewModal();
     }catch(err){
       toast(err.message,true);closeModal();
     }
   };
 }
+async function loadLabParams(){
+  if(state.labParams) return state.labParams;
+  try{
+    const r=await api("/api/lab-parameters");
+    state.labParams=r.parameters||[];
+  }catch(e){ state.labParams=[]; }
+  return state.labParams;
+}
+function findLabParam(name){
+  const q=String(name||"").trim().toLowerCase();
+  if(!q) return null;
+  return (state.labParams||[]).find(p=>
+    p.key.toLowerCase()===q || p.display.toLowerCase()===q ||
+    (p.aliases||[]).some(a=>a.toLowerCase()===q)) || null;
+}
+function labParamOptionsHTML(){
+  const seen=new Set(), opts=[];
+  (state.labParams||[]).forEach(p=>{
+    if(!seen.has(p.display.toLowerCase())){
+      seen.add(p.display.toLowerCase());
+      opts.push(`<option value="${esc(p.display)}" label="${esc((p.aliases||[]).join(", "))}"></option>`);
+    }
+    (p.aliases||[]).forEach(a=>{
+      if(!seen.has(a.toLowerCase())){
+        seen.add(a.toLowerCase());
+        opts.push(`<option value="${esc(a)}" label="${esc(p.display)}"></option>`);
+      }
+    });
+  });
+  return opts.join("");
+}
+function reviewFlagText(value,refLow,refHigh){
+  const v=value===""||value==null?null:Number(value);
+  if(v==null||isNaN(v)) return {flag:"",label:"",cls:""};
+  const hi=refHigh===""||refHigh==null?null:Number(refHigh);
+  const lo=refLow===""||refLow==null?null:Number(refLow);
+  if(hi!=null&&!isNaN(hi)&&v>hi) return {flag:"H",label:"▲ High",cls:"flag-H"};
+  if(lo!=null&&!isNaN(lo)&&v<lo) return {flag:"L",label:"▼ Low",cls:"flag-L"};
+  if(lo!=null||hi!=null) return {flag:"",label:"✓ Normal",cls:"ok"};
+  return {flag:"",label:"",cls:""};
+}
+function isLowConf(r){
+  if(r.confidence==null) return false;
+  if(typeof r.confidence==="number") return r.confidence<0.7;
+  return String(r.confidence).toLowerCase()==="low";
+}
 function reviewRowHTML(r,i){
-  const low=r.confidence!=null&&Number(r.confidence)<0.7;
-  return `<tr class="review-row ${low?"lowconf":""}" data-i="${i}">
-    <td><input data-f="display_name" value="${esc(r.display_name||r.parameter||"")}" aria-label="Test name">
-        <input type="hidden" data-f="parameter" value="${esc(r.parameter||"")}"></td>
-    <td style="min-width:90px"><input data-f="value" inputmode="decimal" value="${esc(r.value==null?"":r.value)}" aria-label="Value"></td>
-    <td style="min-width:80px"><input data-f="unit" value="${esc(r.unit||"")}" aria-label="Unit"></td>
-    <td style="min-width:70px"><input data-f="ref_low" inputmode="decimal" value="${esc(r.ref_low==null?"":r.ref_low)}" aria-label="Normal low"></td>
-    <td style="min-width:70px"><input data-f="ref_high" inputmode="decimal" value="${esc(r.ref_high==null?"":r.ref_high)}" aria-label="Normal high"></td>
-    <td class="flag-${esc(r.flag||"")}">${esc(r.flag||"")}${low?`<div class="small" style="color:var(--amber)">⚠ check</div>`:""}</td>
-    <td><button class="btn plain sm" data-del-row="${i}" aria-label="Remove row">✕</button></td>
-  </tr>`;
+  const low=isLowConf(r);
+  const name=r.display_name||r.parameter||"";
+  const orig=r.original_label||"";
+  const showOrig=orig&&orig.toLowerCase()!==String(name).toLowerCase();
+  const f=reviewFlagText(r.value,r.ref_low,r.ref_high);
+  return `<div class="review-card review-row ${low?"lowconf":""}" data-i="${i}"
+      data-confidence="${esc(r.confidence==null?"":r.confidence)}"
+      data-original-label="${esc(orig)}">
+    <div class="row between" style="align-items:flex-start">
+      <label style="margin:0">Test name</label>
+      <span class="row" style="gap:.35rem">
+        <span class="review-flag ${f.cls}">${f.label}</span>
+        <button type="button" class="btn plain sm review-del" data-del-row="${i}" aria-label="Remove this test">✕ Delete</button>
+      </span>
+    </div>
+    <input class="review-name" data-f="display_name" list="lab-param-list" autocomplete="off"
+      value="${esc(name)}" placeholder="Search test name, e.g. Creatinine" aria-label="Test name">
+    <input type="hidden" data-f="parameter" value="${esc(r.parameter||"")}">
+    ${showOrig?`<div class="review-orig">Report printed: <b>${esc(orig)}</b></div>`:""}
+    ${low?`<div class="small" style="color:var(--amber);font-weight:700;margin-top:.3rem">⚠ Read with low confidence — please check against the report</div>`:""}
+    <div class="grid2">
+      <div><label>Value</label>
+        <input data-f="value" inputmode="decimal" value="${esc(r.value==null?"":r.value)}" aria-label="Value"></div>
+      <div><label>Unit</label>
+        <input data-f="unit" value="${esc(r.unit||"")}" aria-label="Unit" placeholder="mg/dL"></div>
+    </div>
+    <div class="grid2">
+      <div><label>Normal ≥ (low)</label>
+        <input data-f="ref_low" inputmode="decimal" value="${esc(r.ref_low==null?"":r.ref_low)}" aria-label="Normal low"></div>
+      <div><label>Normal ≤ (high)</label>
+        <input data-f="ref_high" inputmode="decimal" value="${esc(r.ref_high==null?"":r.ref_high)}" aria-label="Normal high"></div>
+    </div>
+  </div>`;
 }
 function collectReviewRows(){
-  return $$("#review-table .review-row").map(tr=>{
+  return $$("#review-list .review-row").map(card=>{
     const o={};
-    $$("input[data-f]",tr).forEach(inp=>{o[inp.dataset.f]=inp.value.trim();});
-    if(!o.parameter) o.parameter=(o.display_name||"").toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"");
+    $$("input[data-f]",card).forEach(inp=>{o[inp.dataset.f]=inp.value.trim();});
+    const match=findLabParam(o.display_name);
+    if(match){
+      o.parameter=match.key;
+      o.display_name=match.display;
+    }else if(!o.parameter||o.parameter!==o.display_name){
+      // Custom test typed by user: derive a stable key from the name.
+      o.parameter=(o.display_name||"").toLowerCase().replace(/[^a-z0-9]+/g,"_").replace(/^_|_$/g,"");
+    }
     ["value","ref_low","ref_high"].forEach(k=>{o[k]=o[k]===""?null:(isNaN(Number(o[k]))?o[k]:Number(o[k]));});
+    const conf=card.dataset.confidence;
+    o.confidence=conf===""||conf==null?null:(isNaN(Number(conf))?conf:Number(conf));
+    o.original_label=card.dataset.originalLabel||null;
+    o.flag=reviewFlagText(o.value,o.ref_low,o.ref_high).flag;
     return o;
   }).filter(r=>r.display_name||r.parameter);
+}
+function wireReviewList(){
+  const list=$("#review-list");
+  if(!list||list.dataset.wired) return;
+  list.dataset.wired="1";
+  list.addEventListener("click",e=>{
+    const b=e.target.closest("[data-del-row]");
+    if(b) b.closest(".review-row").remove();
+  });
+  list.addEventListener("input",e=>{
+    const card=e.target.closest(".review-row");
+    if(!card) return;
+    const get=f=>{const el=$(`input[data-f="${f}"]`,card);return el?el.value.trim():"";};
+    if(e.target.dataset.f==="display_name"){
+      const match=findLabParam(e.target.value);
+      const paramEl=$('input[data-f="parameter"]',card);
+      if(match){
+        if(paramEl) paramEl.value=match.key;
+        // Fill only blank unit/range from the known test; never overwrite
+        // the range printed on the report being verified.
+        const unitEl=$('input[data-f="unit"]',card);
+        if(unitEl&&!unitEl.value.trim()) unitEl.value=match.unit||"";
+        const loEl=$('input[data-f="ref_low"]',card);
+        if(loEl&&!loEl.value.trim()&&match.ref_low!=null) loEl.value=match.ref_low;
+        const hiEl=$('input[data-f="ref_high"]',card);
+        if(hiEl&&!hiEl.value.trim()&&match.ref_high!=null) hiEl.value=match.ref_high;
+      }else if(paramEl){
+        paramEl.value="";
+      }
+    }
+    const f=reviewFlagText(get("value"),get("ref_low"),get("ref_high"));
+    const flagEl=$(".review-flag",card);
+    if(flagEl){flagEl.textContent=f.label;flagEl.className="review-flag "+f.cls;}
+  });
+  list.addEventListener("change",e=>{
+    // When an alias is picked from the dropdown, show the full canonical name.
+    if(e.target.dataset.f!=="display_name") return;
+    const match=findLabParam(e.target.value);
+    if(match&&e.target.value!==match.display) e.target.value=match.display;
+  });
 }
 function renderReviewModal(){
   const r=state.review;if(!r)return;
   openModal(modalHead("Review extracted values")+`
     ${r.duplicate_warning?`<div class="alert amber">⚠️ ${esc(typeof r.duplicate_warning==="string"?r.duplicate_warning:"A similar report may already exist for this member/date. Check before saving a duplicate.")}</div>`:""}
-    <p class="small">File: <b>${esc(r.original_name||"")}</b> (${esc(r.source_type||"")}). Yellow rows were read with low confidence — please check them against the report. Correct any value, delete wrong rows, or add missing ones.</p>
+    <p class="small">File: <b>${esc(r.original_name||"")}</b> (${esc(r.source_type||"")}). Check each test name and value against the report. Yellow cards were read with low confidence. Tap a test name to search and correct it, delete wrong cards, or add missing ones.</p>
     <div class="grid2">
       <div><label>Report date</label><input type="date" id="rv-date" value="${esc(String(r.report_date||todayStr()).slice(0,10))}"></div>
       <div><label>Lab name</label><input id="rv-lab" value="${esc(r.lab_name||"")}" placeholder="e.g. Dr Lal PathLabs"></div>
     </div>
-    <div class="scroll-x" style="margin-top:.8rem"><table id="review-table">
-      <tr><th>Test</th><th>Value</th><th>Unit</th><th>Normal ≥</th><th>Normal ≤</th><th>Flag</th><th></th></tr>
+    <datalist id="lab-param-list">${labParamOptionsHTML()}</datalist>
+    <div class="review-list" id="review-list">
       ${(r.rows||[]).map(reviewRowHTML).join("")}
-    </table></div>
-    ${!(r.rows||[]).length?`<div class="alert amber">⚠️ No values could be read automatically. Add rows manually below, or try a clearer photo.</div>`:""}
+    </div>
+    ${!(r.rows||[]).length?`<div class="alert amber" style="margin-top:.8rem">⚠️ No values could be read automatically. Add rows manually below, or try a clearer photo.</div>`:""}
     <div class="row" style="margin-top:.8rem">
-      <button class="btn ghost" id="rv-add">＋ Add row</button>
+      <button class="btn ghost" id="rv-add">＋ Add test</button>
       ${r.raw_text?`<button class="btn plain" id="rv-raw">View raw text</button>`:""}
     </div>
     <div id="rv-rawbox"></div>
@@ -899,12 +1045,19 @@ function renderReviewModal(){
       <button class="btn plain grow" data-act="close-modal">Cancel</button>
       <button class="btn grow" id="rv-save">✓ Save report</button>
     </div>`,true);
-  const wireDeletes=()=>$$("[data-del-row]").forEach(b=>b.onclick=()=>b.closest("tr").remove());
-  wireDeletes();
+  wireReviewList();
+  if(!state.labParams){
+    loadLabParams().then(()=>{
+      const dl=$("#lab-param-list");
+      if(dl) dl.innerHTML=labParamOptionsHTML();
+    });
+  }
   $("#rv-add").onclick=()=>{
-    const tb=$("#review-table");
-    tb.insertAdjacentHTML("beforeend",reviewRowHTML({display_name:"",value:"",unit:"",ref_low:null,ref_high:null},Date.now()));
-    wireDeletes();
+    const list=$("#review-list");
+    list.insertAdjacentHTML("beforeend",reviewRowHTML({display_name:"",value:"",unit:"",ref_low:null,ref_high:null},Date.now()));
+    const cards=$$("#review-list .review-row");
+    const nameInput=cards.length?$('input[data-f="display_name"]',cards[cards.length-1]):null;
+    if(nameInput){nameInput.scrollIntoView({behavior:"smooth",block:"center"});nameInput.focus();}
   };
   const rawBtn=$("#rv-raw");
   if(rawBtn) rawBtn.onclick=()=>{$("#rv-rawbox").innerHTML=`<label>Raw extracted text</label><textarea rows="8" readonly>${esc(r.raw_text)}</textarea>`;};
@@ -929,13 +1082,15 @@ async function reportDetailModal(id){
     const vals=r.values||[];
     openModal(modalHead("Report · "+fmtDate(r.report_date))+`
       <div class="small">${r.lab_name?esc(r.lab_name)+" · ":""}${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}</div>
-      <div class="scroll-x" style="margin-top:.7rem"><table>
-      <tr><th>Test</th><th>Value</th><th>Normal range</th><th></th></tr>
-      ${vals.map(v=>`<tr class="${v.flag?"abn":""}"><td>${esc(v.display_name||v.parameter)}</td>
-        <td class="b">${num(v.value)} ${esc(v.unit||"")}</td>
-        <td>${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</td>
-        <td class="flag-${esc(v.flag||"")}">${v.flag==="H"?"▲ High":v.flag==="L"?"▼ Low":""}</td></tr>`).join("")}
-      </table></div>
+      <div class="value-list" style="margin-top:.7rem">
+      ${vals.map(v=>`<div class="value-row ${v.flag?"abn":""}">
+        <div class="row between" style="align-items:flex-start">
+          <span class="value-name">${esc(v.display_name||v.parameter)}</span>
+          <span class="flag-${esc(v.flag||"")}">${v.flag==="H"?"▲ High":v.flag==="L"?"▼ Low":""}</span>
+        </div>
+        <div class="value-detail"><b>${num(v.value)} ${esc(v.unit||"")}</b> · Normal ${v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—"}</div>
+      </div>`).join("")}
+      </div>
       ${vals.some(v=>v.flag)?`<p class="small">Red rows are outside the lab's normal range. This app does not diagnose — please discuss with your doctor.</p>`:`<p class="b" style="color:var(--green)">✓ All values in normal range</p>`}
       <div class="row" style="margin-top:.8rem">
         <button class="btn ghost" data-act="report-file" data-id="${esc(r.id)}">📄 Open original file</button>
