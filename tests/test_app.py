@@ -44,6 +44,23 @@ RDW-CV 14.6 % 11 - 16
 MPV 12.1 fL 6 - 13
 PDW 14.1 fL 9 - 17
 PCT 0.231 0.108 - 0.282
+Estimated Average Glucose 179.74 mg/dL 70 - 126
+IFCC HbA1c 63 mmol/mol 20 - 42
+Absolute Neutrophil Count 4.93 10^3/uL 2.00 - 7.00
+Absolute Lymphocyte Count 1.72 10^3/uL 1.00 - 3.00
+Absolute Monocyte Count 0.26 10^3/uL 0.20 - 1.00
+Absolute Eosinophils Count 0.21 10^3/uL 0.02 - 0.50
+Absolute Basophil Count 0.02 10^3/uL 0.0 - 0.10
+Rheumatoid Factor (RF) 9.70 IU/mL 0 - 18
+Urea / Creatinine Ratio 48.87 Ratio
+BUN / Creatinine Ratio 22.84 Ratio 10 - 20
+SGOT/SGPT Ratio 0.63 Ratio 0.00 - 3.50
+Non HDL Cholesterol 113.05 mg/dL < 130
+LDL / HDL Ratio 1.92 Ratio 2.5 - 3.5
+HDL / LDL Ratio 0.52 Ratio 2.50 - 3.50
+UIBC 243.54 ug/dL 120.0 - 347.0
+Transferrin Saturation 15.30 % 13.0 - 45.0
+Transferrin 203.93 mg/dL 170.0 - 370.0
 """
 
 # ---- parser unit ----
@@ -62,6 +79,27 @@ check("parser MPV/PDW/PCT", rows["mpv"]["value"] == 12.1
       and rows["pdw"]["value"] == 14.1
       and rows["pct_plateletcrit"]["value"] == 0.231
       and rows["pct_plateletcrit"]["ref_high"] == 0.282)
+check("parser eAG not glucose", rows["estimated_average_glucose"]["value"] == 179.74
+      and "glucose" not in rows)
+check("parser IFCC HbA1c separate", rows["ifcc_hba1c"]["value"] == 63
+      and rows["hba1c"]["value"] == 7.8)
+check("parser absolute counts", rows["absolute_neutrophils"]["value"] == 4.93
+      and rows["absolute_lymphocytes"]["value"] == 1.72
+      and rows["absolute_monocytes"]["value"] == 0.26
+      and rows["absolute_eosinophils"]["value"] == 0.21
+      and rows["absolute_basophils"]["value"] == 0.02)
+check("parser RF and ratios", rows["rheumatoid_factor"]["value"] == 9.7
+      and rows["urea_creatinine_ratio"]["value"] == 48.87
+      and rows["bun_creatinine_ratio"]["value"] == 22.84
+      and rows["sgot_sgpt_ratio"]["value"] == 0.63)
+check("parser Non-HDL and lipid ratios",
+      rows["non_hdl_cholesterol"]["value"] == 113.05
+      and rows["hdl"]["value"] == 42
+      and rows["ldl_hdl_ratio"]["value"] == 1.92
+      and rows["hdl_ldl_ratio"]["value"] == 0.52)
+check("parser UIBC/transferrin", rows["uibc"]["value"] == 243.54
+      and rows["transferrin_saturation"]["value"] == 15.3
+      and rows["transferrin"]["value"] == 203.93)
 
 client = fhc.app.test_client()
 

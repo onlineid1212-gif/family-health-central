@@ -96,6 +96,24 @@ _RAW = [
     ("urine_glucose", "Urine Glucose", ["Urine Glucose", "Urine Sugar"], "mg/dL", 0, 15, 5000),
     ("urine_creatinine", "Urine Creatinine", ["Urine Creatinine"], "mg/dL", 20, 320, 2000),
     ("microalbumin", "Microalbumin (Urine)", ["Microalbumin", "Urine Albumin"], "mg/L", 0, 30, 5000),
+    # Diabetes derived / absolute counts / ratios / iron (added 2026-12-21)
+    ("estimated_average_glucose", "Estimated Average Glucose (eAG)", ["Estimated Average Glucose", "Mean Blood Glucose", "eAG"], "mg/dL", 70, 126, 600),
+    ("ifcc_hba1c", "IFCC HbA1c", ["IFCC HbA1c"], "mmol/mol", 20, 42, 200),
+    ("absolute_neutrophils", "Absolute Neutrophil Count", ["Absolute Neutrophil Count", "Absolute Neutrophils Count"], "10^3/uL", 2.0, 7.0, 100),
+    ("absolute_lymphocytes", "Absolute Lymphocyte Count", ["Absolute Lymphocyte Count", "Absolute Lymphocytes Count"], "10^3/uL", 1.0, 3.0, 100),
+    ("absolute_monocytes", "Absolute Monocyte Count", ["Absolute Monocyte Count", "Absolute Monocytes Count"], "10^3/uL", 0.2, 1.0, 50),
+    ("absolute_eosinophils", "Absolute Eosinophils Count", ["Absolute Eosinophils Count", "Absolute Eosinophil Count"], "10^3/uL", 0.02, 0.5, 50),
+    ("absolute_basophils", "Absolute Basophil Count", ["Absolute Basophil Count", "Absolute Basophils Count"], "10^3/uL", 0.0, 0.1, 20),
+    ("rheumatoid_factor", "Rheumatoid Factor (RF)", ["Rheumatoid Factor", "RA Factor", "RF Test"], "IU/mL", 0, 18, 1000),
+    ("urea_creatinine_ratio", "Urea / Creatinine Ratio", ["Urea / Creatinine Ratio", "Urea/Creatinine Ratio", "Urea Creatinine Ratio"], "Ratio", None, None, 500),
+    ("bun_creatinine_ratio", "BUN / Creatinine Ratio", ["BUN / Creatinine Ratio", "BUN/Creatinine Ratio", "Bun/ Creatinine Ratio"], "Ratio", 10, 20, 200),
+    ("sgot_sgpt_ratio", "SGOT/SGPT Ratio", ["SGOT/SGPT Ratio", "SGOT / SGPT Ratio", "AST/ALT Ratio"], "Ratio", 0.0, 3.5, 20),
+    ("non_hdl_cholesterol", "Non HDL Cholesterol", ["Non HDL Cholesterol", "Non-HDL Cholesterol", "Non HDL-C"], "mg/dL", 0, 130, 1000),
+    ("ldl_hdl_ratio", "LDL / HDL Ratio", ["LDL / HDL Cholesterol Ratio", "LDL/HDL Cholesterol Ratio", "LDL / HDL Ratio", "LDL/HDL Ratio"], "Ratio", 0, 3.5, 20),
+    ("hdl_ldl_ratio", "HDL / LDL Ratio", ["HDL / LDL Cholesterol Ratio", "HDL/LDL Cholesterol Ratio", "HDL / LDL Ratio", "HDL/LDL Ratio"], "Ratio", None, None, 20),
+    ("uibc", "UIBC", ["Unsaturated Iron Binding Capacity", "UIBC (Unsat. Iron Binding)", "UIBC"], "ug/dL", 120, 347, 1000),
+    ("transferrin_saturation", "Transferrin Saturation", ["Transferrin Saturation", "% Transferrin Saturation"], "%", 13, 45, 100),
+    ("transferrin", "Transferrin", ["Serum Transferrin", "Transferrin"], "mg/dL", 170, 370, 1000),
 ]
 
 LAB_PARAMS = [

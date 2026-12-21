@@ -15,7 +15,7 @@ messages (medicine name + time) if you enable them.
   own records (plus pets). Enforced on the server for every request.
 - **Lab reports, local OCR:** upload PDF or photo. Text PDFs are read
   directly; photos/scans go through Tesseract OCR inside the container.
-  79 lab parameters with aliases are parsed (value, unit, reference range,
+  96 lab parameters with aliases are parsed (value, unit, reference range,
   H/L flag). You review and correct extracted values before saving —
   never blind auto-save. Original file is stored. Trend charts per
   parameter and compare-two-reports view included.
