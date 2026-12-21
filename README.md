@@ -1,0 +1,54 @@
+# Family Health Central
+
+Local family health system for ZimaOS / any Docker host. Lab reports with
+**local OCR**, medicines, sugar/BP/vitals, Telegram reminders, and dog/pet
+health — for the whole family, with per-member logins. **All health data
+stays on your own server.** The only outbound traffic is Telegram reminder
+messages (medicine name + time) if you enable them.
+
+## Features
+
+- **Members:** 4+ family members, add/archive/remove, profile, allergies,
+  conditions, emergency contact, printable emergency card and one-page
+  doctor summary.
+- **Multi-login:** admin sees everyone; each member login sees only their
+  own records (plus pets). Enforced on the server for every request.
+- **Lab reports, local OCR:** upload PDF or photo. Text PDFs are read
+  directly; photos/scans go through Tesseract OCR inside the container.
+  74 lab parameters with aliases are parsed (value, unit, reference range,
+  H/L flag). You review and correct extracted values before saving —
+  never blind auto-save. Original file is stored. Trend charts per
+  parameter and compare-two-reports view included.
+- **Vitals:** BP, sugar (fasting/after food/random), weight, SpO2,
+  temperature, with 7/30-day averages and charts.
+- **Medicines + database:** 362 seeded common Indian medicines
+  (brand/generic/strength/form). Search as you type, tap to auto-fill,
+  custom medicines save into the database, duplicate-generic and allergy
+  warnings, stock counts with low-stock alerts, current/past history.
+- **Reminders on Telegram:** dose reminders with Taken/Snooze/Skip buttons
+  in Telegram, test-due, doctor visit, refill and pet due reminders,
+  adherence tracking, per-member settings and quiet hours.
+- **Dog/pets:** vaccinations, deworming and tick/flea, vet visits,
+  medicines, weight chart, health notes, documents, timeline, due alerts.
+- **Also:** test-due tracker, doctor visit log, documents per member/pet,
+  health timeline, elder mode (big buttons), dark mode, admin backup zip.
+
+## Run
+
+See [INSTALL.md](INSTALL.md). Short version:
+
+```bash
+docker compose up -d
+# open http://<server-ip>:8090 and create the admin account
+```
+
+Data (SQLite DB + uploaded reports) lives in `./data` — back that folder
+up. Updates never touch it.
+
+## Privacy
+
+- No cloud, no analytics, no external fonts/CDN. Works offline on LAN.
+- OCR and parsing run inside the container.
+- Telegram token is stored server-side only and never sent to the browser.
+- Flags show values outside the lab's own reference range only. This app
+  organises records; it does not diagnose or suggest medicine changes.
