@@ -7,6 +7,7 @@ FHC_DISABLE_THREADS=1, used by tests).
 """
 
 import calendar
+import csv
 import io
 import json
 import os
@@ -103,7 +104,7 @@ CREATE TABLE IF NOT EXISTS pets(
 CREATE TABLE IF NOT EXISTS reports(
   id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, report_date TEXT,
   lab_name TEXT, source_type TEXT, file_path TEXT, original_name TEXT,
-  created_at TEXT);
+  created_at TEXT, edited_at TEXT);
 CREATE TABLE IF NOT EXISTS lab_values(
   id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL, parameter TEXT,
   display_name TEXT, value REAL, value_text TEXT, unit TEXT,
@@ -182,6 +183,10 @@ def init_db():
     conn = connect()
     try:
         conn.executescript(SCHEMA)
+        # Migration for databases created before edited_at existed.
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(reports)")]
+        if "edited_at" not in cols:
+            conn.execute("ALTER TABLE reports ADD COLUMN edited_at TEXT")
         count = conn.execute(
             "SELECT COUNT(*) FROM medicine_catalog").fetchone()[0]
         if count == 0:
@@ -1118,6 +1123,431 @@ def api_lab_parameters():
         for p in LAB_PARAMS]})
 
 
+
+# --- Shared lab-row validation / alias matching (edit + Excel import) ---
+
+def _slugify(text):
+    return re.sub(r"[^a-z0-9]+", "_", str(text or "").strip().lower()).strip("_")
+
+
+def _norm_name(text):
+    return re.sub(r"[^a-z0-9]+", " ", str(text or "").strip().lower()).strip()
+
+
+_PARAM_NAME_INDEX = {}
+for _p in LAB_PARAMS:
+    for _n in [_p["key"], _p["display"]] + list(_p["aliases"]):
+        _PARAM_NAME_INDEX.setdefault(_norm_name(_n), _p)
+        _PARAM_NAME_INDEX.setdefault(_norm_name(_n.replace("_", " ")), _p)
+
+
+def match_lab_param(name):
+    """Exact alias/display/key match (normalized), with light variants."""
+    q = _norm_name(name)
+    if not q:
+        return None
+    if q in _PARAM_NAME_INDEX:
+        return _PARAM_NAME_INDEX[q]
+    variants = [
+        re.sub(r"\s*\([^)]*\)\s*$", "", str(name or "")).strip(),
+        re.sub(r"^(serum|blood|plasma)\s+", "", q),
+        q + " count",
+    ]
+    for v in variants:
+        hit = _PARAM_NAME_INDEX.get(_norm_name(v))
+        if hit:
+            return hit
+    return None
+
+
+def _valid_report_date(value):
+    d = parse_date(value)
+    if not d or not (1900 <= d.year <= today_local().year + 1):
+        return None
+    return d.isoformat()
+
+
+def _clean_lab_rows(rows):
+    """Validate lab rows. Returns (clean_rows, error_message_or_None)."""
+    if not isinstance(rows, list) or not rows:
+        return None, "Add at least one test value"
+    clean = []
+    for i, r in enumerate(rows, 1):
+        if not isinstance(r, dict):
+            return None, "Row %d is invalid" % i
+        name = str(r.get("display_name") or r.get("test") or "").strip()
+        if not name:
+            return None, "Row %d: test name is required" % i
+        value = to_float(r.get("value"))
+        if value is None:
+            return None, "Row %d (%s): value must be a number" % (i, name)
+        ref_low = to_float(r.get("ref_low"))
+        ref_high = to_float(r.get("ref_high"))
+        if r.get("ref_low") not in (None, "") and ref_low is None:
+            return None, "Row %d (%s): normal low must be a number" % (i, name)
+        if r.get("ref_high") not in (None, "") and ref_high is None:
+            return None, "Row %d (%s): normal high must be a number" % (i, name)
+        if ref_low is not None and ref_high is not None and ref_low > ref_high:
+            return None, ("Row %d (%s): normal low cannot be higher than "
+                          "normal high" % (i, name))
+        param = match_lab_param(name)
+        if param:
+            parameter, display = param["key"], param["display"]
+        else:
+            parameter = _slugify(r.get("parameter") or name) or _slugify(name)
+            display = name
+        clean.append({
+            "parameter": parameter,
+            "display_name": display,
+            "value": value,
+            "value_text": r.get("value_text"),
+            "unit": str(r.get("unit") or "").strip() or None,
+            "ref_low": ref_low,
+            "ref_high": ref_high,
+            "flag": _flag_for(value, ref_low, ref_high),
+            "confidence": r.get("confidence"),
+        })
+    return clean, None
+
+
+def _insert_lab_values(conn, report_id, rows):
+    for r in rows:
+        conn.execute(
+            "INSERT INTO lab_values(report_id,parameter,display_name,value,"
+            "value_text,unit,ref_low,ref_high,flag,confidence)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (report_id, r["parameter"], r["display_name"], r["value"],
+             r.get("value_text"), r.get("unit"), r.get("ref_low"),
+             r.get("ref_high"), r.get("flag"), r.get("confidence")))
+
+
+def _duplicate_report_warning(conn, member_id, report_date, lab_name,
+                              parameters):
+    if not member_id or not report_date:
+        return None
+    for rep in conn.execute(
+            "SELECT * FROM reports WHERE member_id=? AND report_date=?",
+            (member_id, report_date)).fetchall():
+        same_lab = bool(lab_name and rep["lab_name"] and
+                        _norm_name(lab_name) == _norm_name(rep["lab_name"]))
+        existing = {r[0] for r in conn.execute(
+            "SELECT parameter FROM lab_values WHERE report_id=?",
+            (rep["id"],))}
+        overlap = sorted(set(parameters or []) & existing)
+        if same_lab or overlap:
+            return ("Possible duplicate: a report for this member on %s "
+                    "already exists (report #%s%s)." % (
+                        report_date, rep["id"],
+                        ", same lab" if same_lab else
+                        ", overlapping tests: " + ", ".join(overlap[:4])))
+    return None
+
+
+# --- Excel / CSV import ---
+
+EXCEL_MAX_BYTES = 5 * 1024 * 1024
+EXCEL_MAX_ROWS = 2000
+
+_HEADER_SYNONYMS = {
+    "member": ["member", "membername", "patient", "patientname", "person",
+               "family member"],
+    "date": ["date", "reportdate", "testdate", "collectiondate",
+             "sampledate", "report date", "dateofreport"],
+    "lab": ["lab", "labname", "laboratory", "laboratoryname", "clinic",
+            "hospital", "diagnostics", "diagnosticcentre", "centre",
+            "center"],
+    "test": ["test", "testname", "parameter", "parametername",
+             "investigation", "investigationname", "analyte"],
+    "value": ["value", "result", "resultvalue", "observed",
+              "observedvalue", "reading", "testvalue", "testresult"],
+    "unit": ["unit", "units", "uom"],
+    "ref_low": ["normallow", "reflow", "referencelow", "refmin",
+                "normalmin", "min", "minimum", "low", "lowerlimit",
+                "referencerangelow", "normalrangelow", "range low"],
+    "ref_high": ["normalhigh", "refhigh", "referencehigh", "refmax",
+                 "normalmax", "max", "maximum", "high", "upperlimit",
+                 "referencerangehigh", "normalrangehigh", "range high"],
+    "range": ["referencerange", "normalrange", "refrange", "range",
+              "biologicalreferenceinterval", "referenceinterval"],
+}
+
+
+def _header_key(cell):
+    return re.sub(r"[^a-z0-9]+", "", str(cell or "").strip().lower())
+
+
+def _map_headers(cells):
+    """Map column index -> field name, or None if not a header row."""
+    keys = [_header_key(c) for c in cells]
+    mapping = {}
+    used = set()
+    for field, synonyms in _HEADER_SYNONYMS.items():
+        wanted = {_header_key(s) for s in synonyms}
+        for idx, key in enumerate(keys):
+            if idx not in used and key in wanted:
+                mapping[idx] = field
+                used.add(idx)
+                break
+    # Ambiguous bare "Name": member if a test column exists, else test.
+    if "name" in keys:
+        idx = keys.index("name")
+        if idx not in used:
+            if "test" in mapping.values() and "member" not in mapping.values():
+                mapping[idx] = "member"
+            elif "test" not in mapping.values():
+                mapping[idx] = "test"
+    if "test" not in mapping.values() or "value" not in mapping.values():
+        return None
+    return mapping
+
+
+def _parse_import_date(value):
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return _valid_report_date(value.date().isoformat())
+    if isinstance(value, date):
+        return _valid_report_date(value.isoformat())
+    if isinstance(value, (int, float)) and 20000 < value < 80000:
+        # Excel serial date (days since 1899-12-30).
+        d = date(1899, 12, 30) + timedelta(days=int(value))
+        return _valid_report_date(d.isoformat())
+    s = str(value).strip()
+    iso = _valid_report_date(s[:10])
+    if iso:
+        return iso
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y",
+                "%d-%b-%Y", "%d %b %Y", "%d %B %Y", "%b %d, %Y",
+                "%B %d, %Y", "%m/%d/%Y"):
+        try:
+            return _valid_report_date(
+                datetime.strptime(s, fmt).date().isoformat())
+        except ValueError:
+            continue
+    return None
+
+
+def _cell_text(v):
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v).strip()
+
+
+def _rows_from_grid(grid):
+    """grid: list of (row_number, [cells]). Find header, return raw dicts."""
+    for pos, (_num, cells) in enumerate(grid[:15]):
+        mapping = _map_headers(cells)
+        if not mapping:
+            continue
+        out = []
+        for row_num, row_cells in grid[pos + 1:]:
+            if all(c is None or str(c).strip() == "" for c in row_cells):
+                continue
+            raw = {"_row": row_num}
+            for idx, field in mapping.items():
+                raw[field] = row_cells[idx] if idx < len(row_cells) else None
+            out.append(raw)
+            if len(out) > EXCEL_MAX_ROWS:
+                raise ValueError(
+                    "Too many rows (max %d). Split the file and upload "
+                    "in parts." % EXCEL_MAX_ROWS)
+        return out
+    raise ValueError(
+        "Could not find header row. The file needs at least Test and "
+        "Value columns (see Download template).")
+
+
+def _parse_spreadsheet(data, filename):
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext == "csv":
+        text = None
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                text = data.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            raise ValueError("Could not read CSV file encoding")
+        sample = "\n".join(text.splitlines()[:5])
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+            delimiter = dialect.delimiter
+        except csv.Error:
+            delimiter = ","
+        grid = [(i + 1, row) for i, row in enumerate(
+            csv.reader(io.StringIO(text), delimiter=delimiter))]
+        return _rows_from_grid(grid)
+    if ext == "xlsx":
+        try:
+            from openpyxl import load_workbook
+        except ImportError:
+            raise ValueError("Excel support not installed on server "
+                             "(openpyxl missing)")
+        try:
+            wb = load_workbook(io.BytesIO(data), read_only=True,
+                               data_only=True)
+        except Exception:
+            raise ValueError("Could not open Excel file. Is it a valid "
+                             ".xlsx file?")
+        last_err = None
+        for ws in wb.worksheets:
+            if _norm_name(ws.title) in ("instructions", "instruction",
+                                        "help", "readme"):
+                continue
+            grid = []
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                grid.append((i + 1, list(row)))
+                if len(grid) > EXCEL_MAX_ROWS + 20:
+                    break
+            try:
+                return _rows_from_grid(grid)
+            except ValueError as exc:
+                last_err = exc
+        raise last_err or ValueError("No data sheet found in Excel file")
+    raise ValueError("Only .xlsx or .csv files allowed")
+
+
+def _match_member(conn, name):
+    """Return (member_row_or_None, error_or_None)."""
+    q = _norm_name(name)
+    if not q:
+        return None, "Member missing — choose a member"
+    members = conn.execute(
+        "SELECT * FROM members WHERE COALESCE(archived,0)=0").fetchall()
+    exact = [m for m in members if _norm_name(m["name"]) == q]
+    if len(exact) == 1:
+        return exact[0], None
+    partial = [m for m in members
+               if q in _norm_name(m["name"])
+               or _norm_name(m["name"]) in q
+               or _norm_name(m["name"]).split(" ")[0] == q]
+    if len(partial) == 1:
+        return partial[0], None
+    if len(partial) > 1:
+        return None, "Member '%s' matches more than one person" % name
+    return None, "Unknown member '%s'" % name
+
+
+def _build_import_preview(conn, u, raw_rows):
+    groups = {}
+    order = []
+    for raw in raw_rows:
+        member_raw = _cell_text(raw.get("member"))
+        date_raw = raw.get("date")
+        report_date = _parse_import_date(date_raw)
+        lab_name = _cell_text(raw.get("lab")) or None
+        member, member_err = (None, None)
+        if member_raw:
+            member, member_err = _match_member(conn, member_raw)
+        elif not is_admin(u) and u["member_id"]:
+            member = conn.execute("SELECT * FROM members WHERE id=?",
+                                  (u["member_id"],)).fetchone()
+            member_raw = member["name"] if member else ""
+        else:
+            member_err = "Member missing — choose a member"
+        if member and not can_access_member(u, member["id"]):
+            member_err = "You can only import your own reports"
+        key = (member["id"] if member else "raw:" + _norm_name(member_raw),
+               report_date or "raw:" + _cell_text(date_raw),
+               _norm_name(lab_name))
+        if key not in groups:
+            groups[key] = {
+                "member_id": member["id"] if member else None,
+                "member_name": member["name"] if member else member_raw,
+                "member_error": member_err,
+                "report_date": report_date,
+                "date_raw": _cell_text(date_raw),
+                "lab_name": lab_name,
+                "rows": [],
+            }
+            order.append(key)
+        group = groups[key]
+        errors, warnings = [], []
+        test_name = _cell_text(raw.get("test"))
+        if not test_name:
+            errors.append("Test name missing")
+        value_raw = raw.get("value")
+        value = None
+        if isinstance(value_raw, (int, float)):
+            value = float(value_raw)
+        elif _cell_text(value_raw):
+            value = to_float(_cell_text(value_raw).lstrip("<>="))
+            if value is None:
+                errors.append("Value '%s' is not a number"
+                              % _cell_text(value_raw))
+        else:
+            errors.append("Value missing")
+        ref_low = to_float(raw.get("ref_low"))
+        ref_high = to_float(raw.get("ref_high"))
+        if _cell_text(raw.get("ref_low")) and ref_low is None:
+            errors.append("Normal low is not a number")
+        if _cell_text(raw.get("ref_high")) and ref_high is None:
+            errors.append("Normal high is not a number")
+        if ref_low is None and ref_high is None and _cell_text(raw.get("range")):
+            rm = _RANGE_RE.search(_cell_text(raw.get("range")))
+            if rm:
+                if rm.group(1) is not None:
+                    ref_low, ref_high = float(rm.group(1)), float(rm.group(2))
+                elif rm.group(3) is not None:
+                    ref_high = float(rm.group(3))
+                elif rm.group(4) is not None:
+                    ref_low = float(rm.group(4))
+        if ref_low is not None and ref_high is not None and ref_low > ref_high:
+            errors.append("Normal low is higher than normal high")
+        param = match_lab_param(test_name) if test_name else None
+        unit = _cell_text(raw.get("unit"))
+        if param:
+            parameter, display = param["key"], param["display"]
+            unit = unit or param["unit"]
+            if ref_low is None:
+                ref_low = param["ref_low"]
+            if ref_high is None:
+                ref_high = param["ref_high"]
+        else:
+            parameter, display = _slugify(test_name), test_name
+            if test_name:
+                warnings.append("Unknown test — will save as custom; "
+                                "rename above if it should match a known test")
+        group["rows"].append({
+            "row_number": raw.get("_row"),
+            "parameter": parameter,
+            "display_name": display,
+            "original_label": test_name if test_name != display else None,
+            "value": value,
+            "value_text": _cell_text(value_raw) if value is None else None,
+            "unit": unit or None,
+            "ref_low": ref_low,
+            "ref_high": ref_high,
+            "flag": _flag_for(value, ref_low, ref_high),
+            "confidence": "high",
+            "errors": errors,
+            "warnings": warnings,
+        })
+    out = []
+    for key in order:
+        g = groups[key]
+        g["error_count"] = sum(1 for r in g["rows"] if r["errors"])
+        if g["member_error"]:
+            g["error_count"] += 1
+        if not g["report_date"]:
+            g["date_error"] = ("Date missing or not understood ('%s') — "
+                               "pick the report date" % g["date_raw"]
+                               if g["date_raw"] else
+                               "Date missing — pick the report date")
+            g["error_count"] += 1
+        else:
+            g["date_error"] = None
+        g["duplicate_warning"] = _duplicate_report_warning(
+            conn, g["member_id"], g["report_date"], g["lab_name"],
+            [r["parameter"] for r in g["rows"]])
+        out.append(g)
+    return out
+
+
+
 @app.route("/api/reports/extract", methods=["POST"])
 def api_reports_extract():
     u, e = require_user()
@@ -1192,6 +1622,13 @@ def api_reports_create():
     if not conn.execute("SELECT id FROM members WHERE id=?",
                         (member_id,)).fetchone():
         return err("Member not found", 404)
+    report_date = _valid_report_date(
+        d.get("report_date") or today_local().isoformat())
+    if not report_date:
+        return err("Report date is required and must be a valid date")
+    clean_rows, row_err = _clean_lab_rows(d.get("rows"))
+    if row_err:
+        return err(row_err)
     token = (d.get("temp_token") or "").strip()
     file_path = None
     original_name = d.get("original_name")
@@ -1213,23 +1650,12 @@ def api_reports_create():
     cur = conn.execute(
         "INSERT INTO reports(member_id,report_date,lab_name,source_type,"
         "file_path,original_name,created_at) VALUES(?,?,?,?,?,?,?)",
-        (member_id, d.get("report_date") or today_local().isoformat(),
-         d.get("lab_name"), source_type, file_path, original_name, now_iso()))
+        (member_id, report_date,
+         (str(d.get("lab_name")).strip() or None) if d.get("lab_name")
+         else None,
+         source_type, file_path, original_name, now_iso()))
     report_id = cur.lastrowid
-    for r in d.get("rows") or []:
-        value = to_float(r.get("value"))
-        ref_low = to_float(r.get("ref_low"))
-        ref_high = to_float(r.get("ref_high"))
-        flag = r.get("flag")
-        if flag not in ("H", "L", ""):
-            flag = _flag_for(value, ref_low, ref_high)
-        conn.execute(
-            "INSERT INTO lab_values(report_id,parameter,display_name,value,"
-            "value_text,unit,ref_low,ref_high,flag,confidence)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            (report_id, r.get("parameter"), r.get("display_name"), value,
-             r.get("value_text"), r.get("unit"), ref_low, ref_high, flag,
-             r.get("confidence")))
+    _insert_lab_values(conn, report_id, clean_rows)
     conn.commit()
     return jsonify(_report_obj(conn, report_id)), 201
 
@@ -1324,6 +1750,222 @@ def api_report_file(report_id):
         return err("File not found", 404)
     return send_file(str(p), as_attachment=True,
                      download_name=row["original_name"] or p.name)
+
+
+@app.route("/api/reports/<int:report_id>", methods=["PUT", "PATCH"])
+def api_report_update(report_id):
+    u, row, e = _report_access(report_id)
+    if e:
+        return e
+    d = body()
+    conn = get_db()
+    member_id = to_int(d.get("member_id"), row["member_id"])
+    if member_id != row["member_id"]:
+        if not is_admin(u):
+            return err("Only admin can move a report to another member", 403)
+        if not conn.execute("SELECT id FROM members WHERE id=?",
+                            (member_id,)).fetchone():
+            return err("Member not found", 404)
+    report_date = _valid_report_date(d.get("report_date"))
+    if not report_date:
+        return err("Report date is required and must be a valid date")
+    clean_rows, row_err = _clean_lab_rows(d.get("rows"))
+    if row_err:
+        return err(row_err)
+    lab_name = d.get("lab_name", row["lab_name"])
+    lab_name = str(lab_name).strip() or None if lab_name else None
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "UPDATE reports SET member_id=?, report_date=?, lab_name=?,"
+            " edited_at=? WHERE id=?",
+            (member_id, report_date, lab_name, now_iso(), report_id))
+        conn.execute("DELETE FROM lab_values WHERE report_id=?",
+                     (report_id,))
+        _insert_lab_values(conn, report_id, clean_rows)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return jsonify(_report_obj(conn, report_id))
+
+
+@app.route("/api/reports/excel-template")
+def api_reports_excel_template():
+    _u, e = require_user()
+    if e:
+        return e
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+    except ImportError:
+        return err("Excel support not installed on server (openpyxl missing)",
+                   500)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Lab Reports"
+    headers = ["Member", "Date", "Lab", "Test", "Value", "Unit",
+               "Normal Low", "Normal High"]
+    ws.append(headers)
+    for cell in ws[1]:
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="0F766E")
+    ws.append(["Father", "2026-12-15", "City Diagnostics", "HbA1c",
+               7.8, "%", 4.0, 5.6])
+    ws.append(["Father", "2026-12-15", "City Diagnostics",
+               "Serum Creatinine", 1.15, "mg/dL", 0.7, 1.3])
+    ws.append(["Mother", "15/12/2026", "City Diagnostics", "TSH",
+               6.4, "uIU/mL", 0.4, 4.2])
+    for col, width in zip("ABCDEFGH", (16, 14, 24, 26, 12, 12, 14, 14)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+    info = wb.create_sheet("Instructions")
+    info.column_dimensions["A"].width = 110
+    for line in [
+        "Family Health Central - lab report Excel import",
+        "",
+        "1. One row per test value. Rows with the same Member + Date + Lab",
+        "   are grouped into one report automatically.",
+        "2. Member must match a family member name in the app.",
+        "3. Date formats accepted: 2026-12-15, 15/12/2026, 15-12-2026,",
+        "   or a real Excel date cell.",
+        "4. Test names like SGPT, Serum Creatinine, Fasting Blood Sugar",
+        "   are matched automatically. Unknown tests save as custom.",
+        "5. Value must be a number. Unit / Normal Low / Normal High can",
+        "   be left blank - typical values are filled in the preview.",
+        "6. Delete the 3 example rows before uploading your data.",
+        "7. Nothing is saved until you check the preview in the app and",
+        "   tap Save. Error rows are highlighted there.",
+        "8. Max 2000 rows / 5MB per file. CSV files also work.",
+    ]:
+        info.append([line])
+    info["A1"].font = Font(bold=True, size=14)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return send_file(
+        buf, as_attachment=True,
+        download_name="family-health-lab-template.xlsx",
+        mimetype="application/vnd.openxmlformats-officedocument"
+                 ".spreadsheetml.sheet")
+
+
+@app.route("/api/reports/excel-preview", methods=["POST"])
+def api_reports_excel_preview():
+    u, e = require_user()
+    if e:
+        return e
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return err("File required")
+    filename = secure_filename(f.filename)
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if ext not in ("xlsx", "csv"):
+        return err("Only .xlsx or .csv files allowed")
+    data = f.read(EXCEL_MAX_BYTES + 1)
+    if len(data) > EXCEL_MAX_BYTES:
+        return err("File too large (max 5MB for Excel import)", 413)
+    if not data:
+        return err("File is empty")
+    try:
+        raw_rows = _parse_spreadsheet(data, filename)
+    except ValueError as exc:
+        return err(str(exc))
+    if not raw_rows:
+        return err("No data rows found under the header row")
+    groups = _build_import_preview(get_db(), u, raw_rows)
+    return jsonify({
+        "filename": filename,
+        "groups": groups,
+        "total_rows": len(raw_rows),
+        "error_rows": sum(1 for g in groups for r in g["rows"]
+                          if r["errors"]),
+    })
+
+
+@app.route("/api/reports/excel-import", methods=["POST"])
+def api_reports_excel_import():
+    u, e = require_user()
+    if e:
+        return e
+    d = body()
+    groups = d.get("groups")
+    if not isinstance(groups, list) or not groups:
+        return err("No report groups to import")
+    if sum(len(g.get("rows") or []) for g in groups
+           if isinstance(g, dict)) > EXCEL_MAX_ROWS:
+        return err("Too many rows (max %d)" % EXCEL_MAX_ROWS)
+    conn = get_db()
+    original_name = secure_filename(d.get("filename") or "excel-import")
+    created, values_saved, skipped = 0, 0, 0
+    report_ids, errors = [], []
+    for gi, g in enumerate(groups, 1):
+        if not isinstance(g, dict):
+            errors.append("Group %d: invalid" % gi)
+            continue
+        rows = g.get("rows") or []
+        member_id = to_int(g.get("member_id"))
+        report_date = _valid_report_date(g.get("report_date"))
+        label = "Group %d (%s %s)" % (
+            gi, g.get("member_name") or "?", g.get("report_date") or "?")
+        if member_id is None or not conn.execute(
+                "SELECT id FROM members WHERE id=?",
+                (member_id,)).fetchone():
+            skipped += len(rows)
+            errors.append(label + ": member missing/unknown, skipped")
+            continue
+        if not can_access_member(u, member_id):
+            skipped += len(rows)
+            errors.append(label + ": you can only import your own "
+                          "reports, skipped")
+            continue
+        if not report_date:
+            skipped += len(rows)
+            errors.append(label + ": valid report date required, skipped")
+            continue
+        valid_rows = []
+        for r in rows:
+            clean, row_err = _clean_lab_rows([r])
+            if row_err:
+                skipped += 1
+                errors.append("%s: %s (skipped)" % (label, row_err))
+            else:
+                valid_rows.extend(clean)
+        if not valid_rows:
+            errors.append(label + ": no valid values, skipped")
+            continue
+        lab_name = str(g.get("lab_name")).strip() or None \
+            if g.get("lab_name") else None
+        try:
+            conn.execute("SAVEPOINT excel_report")
+            cur = conn.execute(
+                "INSERT INTO reports(member_id,report_date,lab_name,"
+                "source_type,file_path,original_name,created_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (member_id, report_date, lab_name, "excel", None,
+                 original_name, now_iso()))
+            _insert_lab_values(conn, cur.lastrowid, valid_rows)
+            conn.execute("RELEASE excel_report")
+            conn.commit()
+        except Exception as exc:
+            conn.execute("ROLLBACK TO excel_report")
+            conn.execute("RELEASE excel_report")
+            conn.commit()
+            skipped += len(valid_rows)
+            errors.append(label + ": save failed (%s)" % exc)
+            continue
+        created += 1
+        values_saved += len(valid_rows)
+        report_ids.append(cur.lastrowid)
+    return jsonify({
+        "ok": True,
+        "reports_created": created,
+        "values_saved": values_saved,
+        "skipped_rows": skipped,
+        "report_ids": report_ids,
+        "errors": errors,
+    }), 201 if created else 200
+
 
 
 @app.route("/api/members/<int:member_id>/parameters")

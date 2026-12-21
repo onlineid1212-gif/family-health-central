@@ -309,6 +309,141 @@ meds = meds["medicines"] if isinstance(meds, dict) else meds
 stock = [m for m in meds if m["id"] == med_id][0]["stock"]
 check("telegram callback taken deducts", stock == 18, str(stock))
 
+# ---- edit saved report ----
+mother, wife = ids[2], ids[3]
+rep = client.get(f"/api/reports/{rep_id}").get_json()
+edit_rows = [dict(v) for v in rep["values"] if v["parameter"] != "tsh"]
+for v in edit_rows:
+    if v["parameter"] == "hba1c":
+        v["value"] = 7.2
+edit_rows.append({"display_name": "Vitamin B12", "value": 350,
+                  "unit": "pg/mL", "ref_low": 200, "ref_high": 900})
+r = client.put(f"/api/reports/{rep_id}", json={
+    "member_id": father, "report_date": "2026-12-16",
+    "lab_name": "City Diagnostics (corrected)", "rows": edit_rows})
+check("edit report ok", r.status_code == 200, r.get_data(as_text=True)[:300])
+edited = r.get_json()
+evals = {v["parameter"]: v for v in edited["values"]}
+check("edit value+date+lab", evals["hba1c"]["value"] == 7.2
+      and edited["report_date"] == "2026-12-16"
+      and "corrected" in edited["lab_name"])
+check("edit add/delete rows", "vitamin_b12" in evals and "tsh" not in evals)
+check("edit edited_at set", bool(edited.get("edited_at")))
+check("edit preserves original file",
+      client.get(f"/api/reports/{rep_id}/file").status_code == 200)
+trend = client.get(f"/api/members/{father}/trends?parameter=hba1c").get_json()
+check("trend reflects edit", trend["points"][-1]["value"] == 7.2
+      and trend["points"][-1]["date"] == "2026-12-16")
+check("edit empty rows rejected", client.put(
+    f"/api/reports/{rep_id}", json={"report_date": "2026-12-16",
+                                    "rows": []}).status_code == 400)
+check("edit bad date rejected", client.put(
+    f"/api/reports/{rep_id}", json={"report_date": "16-12-2026",
+                                    "rows": edit_rows}).status_code == 400)
+check("edit non-numeric rejected", client.put(
+    f"/api/reports/{rep_id}", json={
+        "report_date": "2026-12-16",
+        "rows": [{"display_name": "HbA1c", "value": "high"}]}
+    ).status_code == 400)
+check("edit unchanged after rejects",
+      client.get(f"/api/reports/{rep_id}").get_json()["report_date"]
+      == "2026-12-16")
+
+# ---- Excel template + preview + bulk import ----
+r = client.get("/api/reports/excel-template")
+check("excel template download", r.status_code == 200 and r.data[:2] == b"PK")
+from openpyxl import Workbook, load_workbook
+twb = load_workbook(io.BytesIO(r.data))
+check("template headers", [c.value for c in twb["Lab Reports"][1]][:4]
+      == ["Member", "Date", "Lab", "Test"]
+      and "Instructions" in twb.sheetnames)
+r = client.post("/api/reports/excel-preview",
+                data={"file": (io.BytesIO(r.data), "template.xlsx")},
+                content_type="multipart/form-data")
+tpl = r.get_json()
+check("template parses back grouped", r.status_code == 200
+      and len(tpl["groups"]) == 2 and tpl["total_rows"] == 3, str(tpl)[:300])
+wb = Workbook(); ws = wb.active; ws.title = "Reports"
+ws.append(["Member", "Date", "Lab", "Test", "Value", "Unit",
+           "Normal Low", "Normal High"])
+for row in [
+    ["Father", "2026-11-01", "Lab A", "HbA1c", 8.1, "%", 4.0, 5.6],
+    ["Father", "01/11/2026", "Lab A", "Serum Creatinine", 1.2, "mg/dL", 0.7, 1.3],
+    ["Father", "2026-11-01", "Lab A", "Vitamin D", None, "ng/mL", 30, 100],
+    ["Father", "2026-11-01", "Lab A", "TSH", "abc", "uIU/mL", 0.4, 4.2],
+    ["Father", "2026-10-01", "Lab A", "HbA1c", 8.4, "%", 4.0, 5.6],
+    ["Mother", "2026-11-02", "Lab B", "TSH", 5.0, "uIU/mL", 0.4, 4.2],
+    ["Mother", "2026-11-02", "Lab B", "Mystery Marker", 3, "units", 0, 10],
+    ["Mother", "02-10-2026", "Lab B", "TSH", 5.5, "uIU/mL", 0.4, 4.2],
+    ["Nobody", "2026-11-01", "Lab A", "HbA1c", 7.0, "%", 4.0, 5.6],
+    ["Father", "not-a-date", "Lab A", "HbA1c", 7.0, "%", 4.0, 5.6],
+]:
+    ws.append(row)
+xbuf = io.BytesIO(); wb.save(xbuf)
+xlsx_bytes = xbuf.getvalue()
+r = client.post("/api/reports/excel-preview",
+                data={"file": (io.BytesIO(xlsx_bytes), "bulk.xlsx")},
+                content_type="multipart/form-data")
+prev = r.get_json()
+check("xlsx preview ok", r.status_code == 200, str(prev)[:300])
+check("xlsx grouping 2 members x 2 dates + 2 error groups",
+      len(prev["groups"]) == 6, str([(g["member_name"], g["report_date"])
+                                     for g in prev["groups"]]))
+check("xlsx error rows flagged", prev["error_rows"] == 2, str(prev["error_rows"]))
+allrows = [row for g in prev["groups"] for row in g["rows"]]
+check("xlsx alias creatinine canonical",
+      any(row["parameter"] == "creatinine"
+          and row["display_name"] == "Creatinine" for row in allrows))
+check("xlsx unknown test warning",
+      any(row["parameter"] == "mystery_marker" and row["warnings"]
+          for row in allrows))
+check("xlsx unknown member + bad date group errors",
+      any(g["member_error"] for g in prev["groups"])
+      and any(g["date_error"] for g in prev["groups"]))
+r = client.post("/api/reports/excel-import", json={
+    "filename": "bulk.xlsx", "groups": prev["groups"]})
+imp = r.get_json()
+check("xlsx import summary", imp["reports_created"] == 4
+      and imp["values_saved"] == 6 and imp["skipped_rows"] == 4, str(imp))
+mreps = client.get(f"/api/members/{mother}/reports").get_json()["reports"]
+check("mother imported reports", len(mreps) == 2, str(mreps))
+mother_rep = mreps[0]["id"]
+mvals = client.get(f"/api/reports/{mother_rep}").get_json()["values"]
+check("unknown test saved custom",
+      any(v["parameter"] in ("mystery_marker", "tsh") for v in mvals))
+r = client.post("/api/reports/excel-preview",
+                data={"file": (io.BytesIO(xlsx_bytes), "bulk.xlsx")},
+                content_type="multipart/form-data")
+check("xlsx re-preview duplicate warning",
+      any(g.get("duplicate_warning") for g in r.get_json()["groups"]))
+
+# CSV with synonym headers
+csv_text = ("Patient,Report Date,Laboratory,Parameter,Result,Units,"
+            "Ref Min,Ref Max\n"
+            "Wife,01/09/2026,Lab C,SGPT,55,U/L,0,40\n"
+            "Wife,01/09/2026,Lab C,Haemoglobin,12.4,g/dL,12,15.5\n")
+r = client.post("/api/reports/excel-preview",
+                data={"file": (io.BytesIO(csv_text.encode()), "wife.csv")},
+                content_type="multipart/form-data")
+cprev = r.get_json()
+check("csv synonym headers preview", r.status_code == 200
+      and len(cprev["groups"]) == 1
+      and cprev["groups"][0]["rows"][0]["parameter"] == "sgpt_alt",
+      str(cprev)[:300])
+r = client.post("/api/reports/excel-import", json={
+    "filename": "wife.csv", "groups": cprev["groups"]})
+check("csv import", r.get_json()["reports_created"] == 1
+      and r.get_json()["values_saved"] == 2, str(r.get_json()))
+check("excel bad extension rejected", client.post(
+    "/api/reports/excel-preview",
+    data={"file": (io.BytesIO(b"x"), "x.txt")},
+    content_type="multipart/form-data").status_code == 400)
+big_csv = "Member,Date,Test,Value\n" + "Father,2026-01-01,HbA1c,7\n" * 2001
+check("excel row cap", client.post(
+    "/api/reports/excel-preview",
+    data={"file": (io.BytesIO(big_csv.encode()), "big.csv")},
+    content_type="multipart/form-data").status_code == 400)
+
 # ---- backup admin ----
 r = client.get("/api/backup")
 check("backup zip", r.status_code == 200 and r.data[:2] == b"PK")
@@ -331,6 +466,37 @@ check("member cannot delete pet",
       client.delete(f"/api/pets/{pet_id}").status_code == 403)
 check("member can read own medicines",
       client.get(f"/api/members/{father}/medicines").status_code == 200)
+# member edit/import restrictions
+own = client.get(f"/api/reports/{rep_id}").get_json()
+r = client.put(f"/api/reports/{rep_id}", json={
+    "member_id": father, "report_date": own["report_date"],
+    "lab_name": own["lab_name"], "rows": own["values"]})
+check("member can edit own report", r.status_code == 200,
+      r.get_data(as_text=True)[:200])
+check("member cannot reassign report", client.put(
+    f"/api/reports/{rep_id}", json={
+        "member_id": mother, "report_date": own["report_date"],
+        "rows": own["values"]}).status_code == 403)
+check("member cannot edit other report", client.put(
+    f"/api/reports/{mother_rep}", json={
+        "report_date": "2026-11-02",
+        "rows": [{"display_name": "TSH", "value": 9}]}).status_code == 403)
+check("member template download ok",
+      client.get("/api/reports/excel-template").status_code == 200)
+mix_csv = ("Member,Date,Lab,Test,Value\n"
+           "Father,2026-08-01,Lab A,HbA1c,7.9\n"
+           "Mother,2026-08-01,Lab B,TSH,4.9\n")
+r = client.post("/api/reports/excel-preview",
+                data={"file": (io.BytesIO(mix_csv.encode()), "mix.csv")},
+                content_type="multipart/form-data")
+mix = r.get_json()
+check("member preview flags other member",
+      any(g["member_error"] for g in mix["groups"]), str(mix)[:300])
+r = client.post("/api/reports/excel-import", json={
+    "filename": "mix.csv", "groups": mix["groups"]})
+check("member import own only", r.get_json()["reports_created"] == 1
+      and r.get_json()["skipped_rows"] == 1, str(r.get_json()))
+
 check("unauth blocked after logout", True)
 client.post("/api/logout")
 check("401 unauth", client.get("/api/dashboard").status_code == 401)

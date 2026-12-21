@@ -136,6 +136,9 @@ html.elder .tabs button{padding:.7rem 1.2rem;font-size:1rem}
 @media(min-width:700px){.review-list{grid-template-columns:1fr 1fr}}
 .review-card{border:1.5px solid var(--line);border-radius:14px;padding:.85rem;background:var(--card);min-width:0}
 .review-card.lowconf{background:var(--amber-bg);border-color:#f59e0b}
+.review-card.has-error{background:var(--red-bg);border-color:var(--red)}
+.excel-group{border:1.5px solid var(--line);border-radius:16px;padding:.9rem;margin-top:1rem;background:var(--card)}
+.excel-group .review-list{margin-top:.6rem}
 .review-card label{margin:.55rem 0 .25rem}
 .review-card label:first-child{margin-top:0}
 .review-card input{padding:.55rem .65rem;border-radius:9px;min-width:0}
@@ -281,6 +284,7 @@ const state={
   memberTab:"overview", petTab:"overview",
   cache:{},                       // per-member fetched data
   review:null,                    // report extraction under review
+  excelImport:null,               // Excel preview groups under review
   labParams:null,                 // canonical lab parameter list (cached)
   compareSel:[],
 };
@@ -782,16 +786,21 @@ function renderReportsTab(body,m,data){
   body.innerHTML=`
   <div class="card">
     <div class="row between"><h3 style="margin:0">Lab reports</h3>
-    <button class="btn" data-act="upload-report" data-id="${esc(m.id)}">＋ Upload Report</button></div>
-    <p class="small">Upload a PDF or photo of the report. Values are read automatically — you review and correct them before saving.</p>
+    <span class="row" style="flex-wrap:wrap;justify-content:flex-end">
+      <button class="btn" data-act="upload-report" data-id="${esc(m.id)}">＋ Upload Report</button>
+      <button class="btn ghost" data-act="upload-excel" data-id="${esc(m.id)}">📊 Upload Excel</button>
+      <button class="btn plain" data-act="excel-template" title="Download Excel template">⬇ Template</button>
+    </span></div>
+    <p class="small">Upload a PDF or photo of the report — values are read automatically and you review them before saving. Or bulk-import old reports from Excel/CSV using the template.</p>
     ${reps.length?reps.map(r=>`<div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
       <label style="margin:0;display:flex;gap:.4rem;align-items:center" title="Select for compare">
         <input type="checkbox" class="cmp-check" value="${esc(r.id)}" style="width:auto" ${state.compareSel.includes(String(r.id))?"checked":""}></label>
       <div class="grow tap" data-act="report-detail" data-id="${esc(r.id)}" style="cursor:pointer">
         <span class="b">${esc(fmtDate(r.report_date))}</span> ${r.lab_name?"· "+esc(r.lab_name):""}
-        <div class="small">${r.value_count||0} values · ${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}</div></div>
+        <div class="small">${r.value_count||0} values · ${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}${r.edited_at?" · Edited "+esc(fmtDate(r.edited_at)):""}</div></div>
       ${r.abnormal_count>0?`<span class="chip red">${r.abnormal_count} abnormal</span>`:`<span class="chip green">Normal</span>`}
-      <button class="btn plain sm" data-act="report-file" data-id="${esc(r.id)}" title="Open original">📄</button>
+      <button class="btn plain sm" data-act="report-edit" data-id="${esc(r.id)}" title="Edit report" aria-label="Edit report">✏️</button>
+      ${r.has_file?`<button class="btn plain sm" data-act="report-file" data-id="${esc(r.id)}" title="Open original">📄</button>`:""}
       <button class="btn plain sm" data-act="report-del" data-id="${esc(r.id)}" data-mid="${esc(m.id)}" aria-label="Delete report">🗑</button>
     </div>`).join("")+
     `<div class="row" style="margin-top:.8rem"><button class="btn ghost" id="cmp-btn">⇄ Compare selected 2 reports</button>
@@ -933,7 +942,8 @@ function reviewRowHTML(r,i){
   const orig=r.original_label||"";
   const showOrig=orig&&orig.toLowerCase()!==String(name).toLowerCase();
   const f=reviewFlagText(r.value,r.ref_low,r.ref_high);
-  return `<div class="review-card review-row ${low?"lowconf":""}" data-i="${i}"
+  const errs=r.errors||[], warns=r.warnings||[];
+  return `<div class="review-card review-row ${low?"lowconf":""} ${errs.length?"has-error":""}" data-i="${i}"
       data-confidence="${esc(r.confidence==null?"":r.confidence)}"
       data-original-label="${esc(orig)}">
     <div class="row between" style="align-items:flex-start">
@@ -948,9 +958,12 @@ function reviewRowHTML(r,i){
     <input type="hidden" data-f="parameter" value="${esc(r.parameter||"")}">
     ${showOrig?`<div class="review-orig">Report printed: <b>${esc(orig)}</b></div>`:""}
     ${low?`<div class="small" style="color:var(--amber);font-weight:700;margin-top:.3rem">⚠ Read with low confidence — please check against the report</div>`:""}
+    ${r.row_number?`<div class="review-orig">Excel row ${esc(r.row_number)}</div>`:""}
+    ${errs.map(x=>`<div class="small" style="color:var(--red);font-weight:700;margin-top:.3rem">⛔ ${esc(x)} — fix or delete this card</div>`).join("")}
+    ${warns.map(x=>`<div class="small" style="color:var(--amber);font-weight:700;margin-top:.3rem">⚠ ${esc(x)}</div>`).join("")}
     <div class="grid2">
       <div><label>Value</label>
-        <input data-f="value" inputmode="decimal" value="${esc(r.value==null?"":r.value)}" aria-label="Value"></div>
+        <input data-f="value" inputmode="decimal" value="${esc(r.value==null?(r.value_text||""):r.value)}" aria-label="Value"></div>
       <div><label>Unit</label>
         <input data-f="unit" value="${esc(r.unit||"")}" aria-label="Unit" placeholder="mg/dL"></div>
     </div>
@@ -962,8 +975,9 @@ function reviewRowHTML(r,i){
     </div>
   </div>`;
 }
-function collectReviewRows(){
-  return $$("#review-list .review-row").map(card=>{
+function collectReviewRows(scope){
+  const root=scope||document;
+  return $$(".review-row",root).map(card=>{
     const o={};
     $$("input[data-f]",card).forEach(inp=>{o[inp.dataset.f]=inp.value.trim();});
     const match=findLabParam(o.display_name);
@@ -980,10 +994,10 @@ function collectReviewRows(){
     o.original_label=card.dataset.originalLabel||null;
     o.flag=reviewFlagText(o.value,o.ref_low,o.ref_high).flag;
     return o;
-  }).filter(r=>r.display_name||r.parameter);
+  }).filter(r=>r.display_name||r.parameter||r.value!=null);
 }
-function wireReviewList(){
-  const list=$("#review-list");
+function wireReviewList(scope){
+  const list=scope||$("#review-list");
   if(!list||list.dataset.wired) return;
   list.dataset.wired="1";
   list.addEventListener("click",e=>{
@@ -1057,7 +1071,7 @@ function renderReviewModal(){
     list.insertAdjacentHTML("beforeend",reviewRowHTML({display_name:"",value:"",unit:"",ref_low:null,ref_high:null},Date.now()));
     const cards=$$("#review-list .review-row");
     const nameInput=cards.length?$('input[data-f="display_name"]',cards[cards.length-1]):null;
-    if(nameInput){nameInput.scrollIntoView({behavior:"smooth",block:"center"});nameInput.focus();}
+    if(nameInput){nameInput.scrollIntoView?.({behavior:"smooth",block:"center"});nameInput.focus();}
   };
   const rawBtn=$("#rv-raw");
   if(rawBtn) rawBtn.onclick=()=>{$("#rv-rawbox").innerHTML=`<label>Raw extracted text</label><textarea rows="8" readonly>${esc(r.raw_text)}</textarea>`;};
@@ -1081,7 +1095,7 @@ async function reportDetailModal(id){
     const r=await api(`/api/reports/${id}`);
     const vals=r.values||[];
     openModal(modalHead("Report · "+fmtDate(r.report_date))+`
-      <div class="small">${r.lab_name?esc(r.lab_name)+" · ":""}${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}</div>
+      <div class="small">${r.lab_name?esc(r.lab_name)+" · ":""}${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}${r.edited_at?" · Edited "+esc(fmtDate(r.edited_at)):""}</div>
       <div class="value-list" style="margin-top:.7rem">
       ${vals.map(v=>`<div class="value-row ${v.flag?"abn":""}">
         <div class="row between" style="align-items:flex-start">
@@ -1092,11 +1106,183 @@ async function reportDetailModal(id){
       </div>`).join("")}
       </div>
       ${vals.some(v=>v.flag)?`<p class="small">Red rows are outside the lab's normal range. This app does not diagnose — please discuss with your doctor.</p>`:`<p class="b" style="color:var(--green)">✓ All values in normal range</p>`}
-      <div class="row" style="margin-top:.8rem">
-        <button class="btn ghost" data-act="report-file" data-id="${esc(r.id)}">📄 Open original file</button>
+      <div class="row" style="margin-top:.8rem;flex-wrap:wrap">
+        <button class="btn" data-act="report-edit" data-id="${esc(r.id)}">✏️ Edit report</button>
+        ${r.has_file?`<button class="btn ghost" data-act="report-file" data-id="${esc(r.id)}">📄 Open original file</button>`:""}
         <button class="btn plain grow" data-act="close-modal">Close</button>
       </div>`,true);
   }catch(e){toast(e.message,true);closeModal();}
+}
+
+async function editReportModal(id){
+  openModal(modalHead("Edit report")+loadingHTML("Loading report…"),true);
+  try{
+    const [r]=await Promise.all([api(`/api/reports/${id}`),loadLabParams()]);
+    const members=visibleMembers();
+    const memberField=isAdmin()
+      ? `<div><label>Member (admin can move report)</label>
+         <select id="er-member">${members.map(m=>`<option value="${esc(m.id)}" ${String(m.id)===String(r.member_id)?"selected":""}>${esc(m.name)}</option>`).join("")}</select></div>`
+      : `<div><label>Member</label><input value="${esc((memberById(r.member_id)||{}).name||"")}" disabled></div>`;
+    openModal(modalHead("Edit report · "+fmtDate(r.report_date))+`
+      <p class="small">Correct any value, add a missing test, or delete a wrong card. The original file stays attached. Trends and abnormal flags update on save.${r.edited_at?` Last edited ${esc(fmtDate(r.edited_at))}.`:""}</p>
+      <div class="grid2">
+        ${memberField}
+        <div><label>Report date</label><input type="date" id="er-date" value="${esc(String(r.report_date||todayStr()).slice(0,10))}"></div>
+      </div>
+      <label>Lab name</label><input id="er-lab" value="${esc(r.lab_name||"")}" placeholder="e.g. Dr Lal PathLabs">
+      <datalist id="lab-param-list">${labParamOptionsHTML()}</datalist>
+      <div class="review-list" id="review-list">
+        ${(r.values||[]).map(reviewRowHTML).join("")}
+      </div>
+      <div class="row" style="margin-top:.8rem"><button class="btn ghost" id="er-add">＋ Add test</button></div>
+      <div class="row" style="margin-top:1.1rem">
+        <button class="btn plain grow" id="er-cancel">Cancel</button>
+        <button class="btn grow" id="er-save">✓ Save changes</button>
+      </div>`,true);
+    wireReviewList();
+    $("#er-add").onclick=()=>{
+      const list=$("#review-list");
+      list.insertAdjacentHTML("beforeend",reviewRowHTML({display_name:"",value:"",unit:"",ref_low:null,ref_high:null},Date.now()));
+      const cards=$$("#review-list .review-row");
+      const nameInput=cards.length?$('input[data-f="display_name"]',cards[cards.length-1]):null;
+      if(nameInput){nameInput.scrollIntoView?.({behavior:"smooth",block:"center"});nameInput.focus();}
+    };
+    $("#er-cancel").onclick=()=>reportDetailModal(id);
+    $("#er-save").onclick=async e=>{
+      const rows=collectReviewRows();
+      if(!rows.length) return toast("Add at least one value row",true);
+      if(!$("#er-date").value) return toast("Report date is required",true);
+      const bad=rows.find(x=>!x.display_name||x.value==null||isNaN(Number(x.value)));
+      if(bad) return toast("Every test needs a name and a numeric value",true);
+      await guard(async()=>{
+        const memberSel=$("#er-member");
+        const saved=await api(`/api/reports/${id}`,{method:"PUT",body:{
+          member_id:memberSel?Number(memberSel.value):r.member_id,
+          report_date:$("#er-date").value,
+          lab_name:$("#er-lab").value.trim()||null,rows}});
+        toast("Report updated ✓");
+        invalidate(r.member_id);invalidate(saved.member_id);
+        state.compareSel=[];await refreshDash();
+        state.memberTab="reports";
+        go("member",{memberId:saved.member_id});
+        reportDetailModal(id);
+      },e.target,"Saving…").catch(()=>{});
+    };
+  }catch(e){toast(e.message,true);closeModal();}
+}
+function uploadExcelModal(memberId){
+  openModal(modalHead("Upload Excel / CSV")+`
+    <p class="muted">Bulk-import lab values from a spreadsheet. Columns:
+    <b>Member | Date | Lab | Test | Value | Unit | Normal Low | Normal High</b>.
+    Rows with the same member + date + lab become one report. You will
+    review everything before anything is saved.</p>
+    <div class="row" style="margin-bottom:.8rem">
+      <button class="btn ghost" data-act="excel-template">⬇ Download template (.xlsx)</button>
+    </div>
+    <form id="xl-form">
+      <label>Excel or CSV file (max 5MB, 2000 rows)</label>
+      <input type="file" name="file" accept=".xlsx,.csv" required>
+      <div style="height:.9rem"></div>
+      <button class="btn block" type="submit">Preview import</button>
+    </form>`);
+  $("#xl-form").onsubmit=async e=>{
+    e.preventDefault();
+    const fd=new FormData(e.target);
+    openModal(modalHead("Reading spreadsheet…")+`<div class="spinner"></div>
+      <p style="text-align:center" class="muted">Grouping rows into reports…</p>`);
+    try{
+      const r=await api("/api/reports/excel-preview",{method:"POST",body:fd});
+      state.excelImport={memberId,...r};
+      await loadLabParams();
+      renderExcelPreviewModal();
+    }catch(err){toast(err.message,true);closeModal();}
+  };
+}
+function excelGroupHTML(g,gi){
+  const members=visibleMembers();
+  const memberOptions=isAdmin()
+    ? `<option value="">— Choose member —</option>`+members.map(m=>
+        `<option value="${esc(m.id)}" ${String(m.id)===String(g.member_id)?"selected":""}>${esc(m.name)}</option>`).join("")
+    : members.map(m=>`<option value="${esc(m.id)}" ${String(m.id)===String(g.member_id)?"selected":""}>${esc(m.name)}</option>`).join("");
+  return `<section class="excel-group" data-gi="${gi}">
+    <div class="row between">
+      <h3 style="margin:0">Report ${gi+1} · ${g.rows.length} value${g.rows.length===1?"":"s"}</h3>
+      <button type="button" class="btn plain sm review-del" data-del-group="${gi}">✕ Remove group</button>
+    </div>
+    ${g.duplicate_warning?`<div class="alert amber" style="margin-top:.6rem">⚠️ ${esc(g.duplicate_warning)}</div>`:""}
+    ${g.member_error?`<div class="alert red" style="margin-top:.6rem">⛔ ${esc(g.member_error)}${g.member_name?` (file says: ${esc(g.member_name)})`:""}</div>`:""}
+    ${g.date_error?`<div class="alert red" style="margin-top:.6rem">⛔ ${esc(g.date_error)}</div>`:""}
+    <div class="grid2">
+      <div><label>Member</label><select class="xl-member">${memberOptions}</select></div>
+      <div><label>Report date</label><input type="date" class="xl-date" value="${esc(g.report_date||"")}"></div>
+    </div>
+    <label>Lab name</label><input class="xl-lab" value="${esc(g.lab_name||"")}" placeholder="Lab name">
+    <div class="review-list xl-rows">
+      ${g.rows.map(reviewRowHTML).join("")}
+    </div>
+    <div class="row" style="margin-top:.7rem"><button type="button" class="btn ghost sm xl-add">＋ Add test</button></div>
+  </section>`;
+}
+function renderExcelPreviewModal(){
+  const x=state.excelImport;if(!x)return;
+  const groups=x.groups||[];
+  openModal(modalHead("Review Excel import")+`
+    <p class="small">File: <b>${esc(x.filename||"")}</b> · ${x.total_rows||0} rows → ${groups.length} report${groups.length===1?"":"s"}${x.error_rows?` · <b style="color:var(--red)">${x.error_rows} row(s) with errors</b>`:""}.
+    Fix red cards or delete them — error rows are skipped on save, valid reports are saved.</p>
+    <datalist id="lab-param-list">${labParamOptionsHTML()}</datalist>
+    <div id="xl-groups">${groups.map(excelGroupHTML).join("")}</div>
+    ${!groups.length?`<div class="alert amber">No report groups found in this file.</div>`:""}
+    <div class="row" style="margin-top:1.1rem">
+      <button class="btn plain grow" data-act="close-modal">Cancel</button>
+      <button class="btn grow" id="xl-save">✓ Save valid reports</button>
+    </div>`,true);
+  const wrap=$("#xl-groups");
+  wireReviewList(wrap);
+  wrap.addEventListener("click",e=>{
+    const delGroup=e.target.closest("[data-del-group]");
+    if(delGroup){delGroup.closest(".excel-group").remove();return;}
+    const add=e.target.closest(".xl-add");
+    if(add){
+      const list=$(".xl-rows",add.closest(".excel-group"));
+      list.insertAdjacentHTML("beforeend",reviewRowHTML({display_name:"",value:"",unit:"",ref_low:null,ref_high:null},Date.now()));
+      const cards=$$(".review-row",list);
+      const nameInput=cards.length?$('input[data-f="display_name"]',cards[cards.length-1]):null;
+      if(nameInput){nameInput.scrollIntoView?.({behavior:"smooth",block:"center"});nameInput.focus();}
+    }
+  });
+  $("#xl-save").onclick=async e=>{
+    const payload=$$(".excel-group",wrap).map(sec=>({
+      member_id:Number($(".xl-member",sec).value)||null,
+      member_name:($(".xl-member",sec).selectedOptions[0]||{}).textContent||"",
+      report_date:$(".xl-date",sec).value||null,
+      lab_name:$(".xl-lab",sec).value.trim()||null,
+      rows:collectReviewRows(sec),
+    })).filter(g=>g.rows.length);
+    if(!payload.length) return toast("Nothing to save",true);
+    await guard(async()=>{
+      const r=await api("/api/reports/excel-import",{method:"POST",body:{
+        filename:x.filename,groups:payload}});
+      state.excelImport=null;state.compareSel=[];
+      state.cache={};await refreshDash();
+      const summary=`Saved ${r.reports_created} report(s), ${r.values_saved} value(s)`+
+        (r.skipped_rows?`, skipped ${r.skipped_rows} row(s)`:"")+".";
+      if(r.errors&&r.errors.length){
+        openModal(modalHead("Import finished")+`
+          <div class="alert ${r.reports_created?"info":"amber"}">${esc(summary)}</div>
+          ${r.errors.map(msg=>`<div class="alert amber">⚠ ${esc(msg)}</div>`).join("")}
+          <button class="btn block" id="xl-done">Done</button>`,true);
+        $("#xl-done").onclick=()=>{
+          closeModal();
+          if(x.memberId){state.memberTab="reports";go("member",{memberId:x.memberId});}
+          else render();
+        };
+      }else{
+        toast(summary+" ✓");closeModal();
+        if(x.memberId){state.memberTab="reports";go("member",{memberId:x.memberId});}
+        else render();
+      }
+    },e.target,"Saving…").catch(()=>{});
+  };
 }
 
 /* ============================== Vitals ============================== */
@@ -2142,7 +2328,10 @@ document.addEventListener("click",async e=>{
       case "emergency": go("print",{memberId:id,kind:"emergency"});break;
       case "doctor-summary": go("print",{memberId:id,kind:"doctor"});break;
       case "upload-report": uploadReportModal(id);break;
+      case "upload-excel": uploadExcelModal(id);break;
+      case "excel-template": window.open("/api/reports/excel-template","_blank");break;
       case "report-detail": reportDetailModal(id);break;
+      case "report-edit": editReportModal(id);break;
       case "report-file": window.open(`/api/reports/${id}/file`,"_blank");break;
       case "report-del":
         if(!await confirmDlg("Delete report?","The report, its values and original file will be deleted.","Delete"))break;
