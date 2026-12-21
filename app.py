@@ -44,6 +44,7 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 REPORTS_DIR = UPLOADS_DIR / "reports"
 DOCUMENTS_DIR = UPLOADS_DIR / "documents"
 TMP_DIR = DATA_DIR / "tmp"
+BACKUPS_DIR = DATA_DIR / "backups"
 PORT = int(os.environ.get("PORT", "8090"))
 TZ_NAME = os.environ.get("TZ", "Asia/Kolkata")
 ALLOWED_EXT = {"pdf", "jpg", "jpeg", "png", "webp"}
@@ -108,7 +109,17 @@ CREATE TABLE IF NOT EXISTS reports(
 CREATE TABLE IF NOT EXISTS lab_values(
   id INTEGER PRIMARY KEY, report_id INTEGER NOT NULL, parameter TEXT,
   display_name TEXT, value REAL, value_text TEXT, unit TEXT,
-  ref_low REAL, ref_high REAL, flag TEXT, confidence TEXT);
+  ref_low REAL, ref_high REAL, flag TEXT, confidence TEXT,
+  result_type TEXT DEFAULT 'numeric');
+CREATE TABLE IF NOT EXISTS custom_parameters(
+  id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, display TEXT NOT NULL,
+  unit TEXT, ref_low REAL, ref_high REAL,
+  result_type TEXT DEFAULT 'numeric', normal_text TEXT,
+  created_by INTEGER, created_at TEXT);
+CREATE TABLE IF NOT EXISTS parameter_aliases(
+  id INTEGER PRIMARY KEY, alias_norm TEXT UNIQUE NOT NULL,
+  alias_text TEXT, parameter_key TEXT NOT NULL,
+  created_by INTEGER, created_at TEXT);
 CREATE TABLE IF NOT EXISTS vitals(
   id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, type TEXT,
   bp_sys REAL, bp_dia REAL, pulse REAL, sugar REAL, sugar_type TEXT,
@@ -178,7 +189,8 @@ def close_db(_exc):
 
 
 def init_db():
-    for d in (DATA_DIR, UPLOADS_DIR, REPORTS_DIR, DOCUMENTS_DIR, TMP_DIR):
+    for d in (DATA_DIR, UPLOADS_DIR, REPORTS_DIR, DOCUMENTS_DIR, TMP_DIR,
+              BACKUPS_DIR):
         d.mkdir(parents=True, exist_ok=True)
     conn = connect()
     try:
@@ -187,6 +199,19 @@ def init_db():
         cols = [r[1] for r in conn.execute("PRAGMA table_info(reports)")]
         if "edited_at" not in cols:
             conn.execute("ALTER TABLE reports ADD COLUMN edited_at TEXT")
+        lv_cols = [r[1] for r in conn.execute(
+            "PRAGMA table_info(lab_values)")]
+        if "value_text" not in lv_cols:
+            conn.execute(
+                "ALTER TABLE lab_values ADD COLUMN value_text TEXT")
+        if "result_type" not in lv_cols:
+            conn.execute(
+                "ALTER TABLE lab_values ADD COLUMN result_type TEXT"
+                " DEFAULT 'numeric'")
+        conn.execute(
+            "UPDATE lab_values SET result_type='text'"
+            " WHERE value IS NULL AND value_text IS NOT NULL"
+            " AND TRIM(value_text)<>''")
         count = conn.execute(
             "SELECT COUNT(*) FROM medicine_catalog").fetchone()[0]
         if count == 0:
@@ -488,17 +513,30 @@ def method_not_allowed(_e):
 # Lab report parsing
 # --------------------------------------------------------------------------
 
-# (alias_lower, compiled pattern, param) sorted longest alias first so that
-# e.g. "HDL Cholesterol" wins over "Cholesterol" and "Free T3" over "T3".
-_ALIAS_INDEX = []
-for _p in LAB_PARAMS:
-    for _a in _p["aliases"]:
-        _ALIAS_INDEX.append((
-            len(_a),
-            re.compile(r"(?<![A-Za-z0-9])" + re.escape(_a)
-                       + r"(?![A-Za-z0-9])", re.IGNORECASE),
-            _p))
-_ALIAS_INDEX.sort(key=lambda x: -x[0])
+def _build_alias_index(params, extra_aliases=None):
+    """(alias_len, compiled pattern, param), longest alias first so that
+    e.g. "HDL Cholesterol" wins over "Cholesterol" and "Free T3" over "T3".
+    extra_aliases: {alias_text: parameter_key} learned from user corrections.
+    """
+    by_key = {p["key"]: p for p in params}
+    index = []
+    for param in params:
+        for alias in param.get("aliases") or []:
+            index.append((len(alias), re.compile(
+                r"(?<![A-Za-z0-9])" + re.escape(alias)
+                + r"(?![A-Za-z0-9])", re.IGNORECASE), param))
+    for alias, key in (extra_aliases or {}).items():
+        param = by_key.get(key)
+        if param and alias:
+            # Learned aliases get priority at equal length via +0.5 weight.
+            index.append((len(alias) + 0.5, re.compile(
+                r"(?<![A-Za-z0-9])" + re.escape(alias)
+                + r"(?![A-Za-z0-9])", re.IGNORECASE), param))
+    index.sort(key=lambda x: -x[0])
+    return index
+
+
+_ALIAS_INDEX = _build_alias_index(LAB_PARAMS)
 
 _NUM_RE = re.compile(r"[-+]?\d{1,3}(?:,\d{3})+(?:\.\d+)?|[-+]?\d+(?:\.\d+)?")
 _RANGE_RE = re.compile(
@@ -520,17 +558,145 @@ def _flag_for(value, ref_low, ref_high):
     return ""
 
 
-def parse_report_text(text):
-    """Parse lab report text into rows. First occurrence of a parameter wins."""
+# --- Text results (Negative / Positive / Trace ...) ---
+_TEXT_NORMAL = {
+    "negative", "non reactive", "nonreactive", "not detected", "nil",
+    "absent", "no growth", "clear", "pale yellow", "yellow", "straw",
+    "straw coloured", "straw colored", "normal", "none", "not seen",
+    "no organism seen", "sterile",
+}
+_TEXT_ABNORMAL = {
+    "positive", "reactive", "present", "trace", "traces", "detected",
+    "seen", "growth", "turbid", "cloudy", "red", "brown", "orange",
+    "dark yellow", "amber", "hazy", "slightly turbid", "1+", "2+", "3+",
+    "4+", "+", "++", "+++", "++++",
+}
+# Longest phrases first when scanning report text after a test name.
+_TEXT_RESULT_PHRASES = sorted(
+    _TEXT_NORMAL | _TEXT_ABNORMAL, key=len, reverse=True)
+
+
+def _norm_text_result(value):
+    return re.sub(r"[^a-z0-9+]+", " ",
+                  str(value or "").strip().lower()).strip()
+
+
+def _flag_for_text(value_text, normal_text=None):
+    """'H' = abnormal wording, '' = normal/unknown (conservative)."""
+    v = _norm_text_result(value_text)
+    if not v:
+        return ""
+    if v in _TEXT_NORMAL:
+        return ""
+    if normal_text and v == _norm_text_result(normal_text):
+        return ""
+    if v in _TEXT_ABNORMAL:
+        return "H"
+    if re.fullmatch(r"[1-4]\+", v) or set(v) == {"+"}:
+        return "H"
+    return ""
+
+
+def all_lab_params(conn=None):
+    """Built-in parameters merged with DB custom parameters.
+
+    Built-in wins on key conflict. Custom entries carry custom=True.
+    """
+    params = [dict(p) for p in LAB_PARAMS]
+    if conn is not None:
+        try:
+            known = {p["key"] for p in params}
+            for r in conn.execute(
+                    "SELECT * FROM custom_parameters ORDER BY display"):
+                if r["key"] in known:
+                    continue
+                params.append({
+                    "key": r["key"], "display": r["display"],
+                    "aliases": [r["display"]], "unit": r["unit"] or "",
+                    "ref_low": r["ref_low"], "ref_high": r["ref_high"],
+                    "plausible_max": None,
+                    "type": r["result_type"] or "numeric",
+                    "normal_text": r["normal_text"], "custom": True,
+                })
+        except Exception:
+            pass
+    return params
+
+
+def learned_aliases(conn=None):
+    """{alias_text: parameter_key} saved from user corrections."""
+    if conn is None:
+        return {}
+    try:
+        return {r["alias_text"]: r["parameter_key"] for r in conn.execute(
+            "SELECT alias_text, parameter_key FROM parameter_aliases")
+            if r["alias_text"]}
+    except Exception:
+        return {}
+
+
+def learn_from_rows(conn, rows, user_id=None):
+    """Remember alias mappings + custom parameter definitions from a save.
+
+    Called on report create/edit/Excel import. Any authorized user saving
+    their own (or, for admin, any) report can teach the system; definitions
+    are family-wide, deletion is admin-only. Built-in keys are never
+    redefined as custom.
+    """
+    builtin = {p["key"] for p in LAB_PARAMS}
+    for r in rows or []:
+        key = r.get("parameter")
+        display = (r.get("display_name") or "").strip()
+        if not key or not display:
+            continue
+        if key not in builtin:
+            conn.execute(
+                "INSERT INTO custom_parameters(key,display,unit,ref_low,"
+                "ref_high,result_type,normal_text,created_by,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(key) DO UPDATE SET display=excluded.display,"
+                " unit=excluded.unit, ref_low=excluded.ref_low,"
+                " ref_high=excluded.ref_high,"
+                " result_type=excluded.result_type",
+                (key, display, r.get("unit"), r.get("ref_low"),
+                 r.get("ref_high"), r.get("result_type") or "numeric",
+                 r.get("normal_text"), user_id, now_iso()))
+        original = (r.get("original_label") or "").strip()
+        if original and _norm_name(original) not in (
+                _norm_name(display), _norm_name(key.replace("_", " "))):
+            # Don't learn an alias that is already a built-in alias for a
+            # different parameter (would hijack correct parsing).
+            existing = match_lab_param(original)
+            if existing and existing["key"] != key:
+                continue
+            conn.execute(
+                "INSERT INTO parameter_aliases(alias_norm,alias_text,"
+                "parameter_key,created_by,created_at) VALUES(?,?,?,?,?)"
+                " ON CONFLICT(alias_norm) DO UPDATE SET"
+                " alias_text=excluded.alias_text,"
+                " parameter_key=excluded.parameter_key",
+                (_norm_name(original), original, key, user_id, now_iso()))
+
+
+def parse_report_text(text, conn=None):
+    """Parse lab report text into rows. First occurrence of a parameter wins.
+
+    Numeric parameters extract value/unit/range; text parameters extract
+    wording such as Negative/Positive/Trace. Learned aliases and custom
+    parameters from the DB are honoured when conn is given.
+    """
     rows = []
     seen = set()
     if not text:
         return rows
+    params = all_lab_params(conn)
+    index = (_ALIAS_INDEX if conn is None
+             else _build_alias_index(params, learned_aliases(conn)))
     for line in text.splitlines():
         if not line.strip():
             continue
         consumed = []  # (start, end) spans already claimed on this line
-        for _alen, pattern, param in _ALIAS_INDEX:
+        for _alen, pattern, param in index:
             if param["key"] in seen:
                 continue
             m = pattern.search(line)
@@ -540,12 +706,72 @@ def parse_report_text(text):
                    for start, end in consumed):
                 continue
             rest = line[m.end():]
+            if param.get("type") == "text":
+                found = None
+                low_rest = rest.lower()
+                for phrase in _TEXT_RESULT_PHRASES:
+                    pm = re.search(
+                        r"(?<![A-Za-z0-9])" + re.escape(phrase).replace("\\ ", r"[-\s]+")
+                        + r"(?![A-Za-z0-9])", low_rest)
+                    if pm and pm.start() <= 40:
+                        found = (pm.start(), phrase)
+                        break
+                if not found:
+                    continue
+                # Present the result title-cased as printed conventions go.
+                value_text = found[1].title()
+                if value_text.lower() == "no growth":
+                    value_text = "No growth"
+                rows.append({
+                    "parameter": param["key"],
+                    "display_name": param["display"],
+                    "original_label": m.group(0),
+                    "value": None,
+                    "value_text": value_text,
+                    "result_type": "text",
+                    "normal_text": param.get("normal_text"),
+                    "unit": "",
+                    "ref_low": None,
+                    "ref_high": None,
+                    "flag": _flag_for_text(
+                        value_text, param.get("normal_text")),
+                    "confidence": "high",
+                })
+                seen.add(param["key"])
+                consumed.append((m.start(), m.end()))
+                continue
             # Skip leading separators / flag letters, then take first number.
             vm = _NUM_RE.search(rest)
-            if not vm:
-                continue
-            # A number far from the alias usually belongs to another column.
-            if vm.start() > 40:
+            if not vm or vm.start() > 40:
+                # Qualitative wording for a numeric parameter (e.g.
+                # "Urine Protein Trace", "Urine Sugar Nil").
+                low_rest = rest.lower()
+                phrase_hit = None
+                for phrase in _TEXT_RESULT_PHRASES:
+                    pm = re.search(
+                        r"(?<![A-Za-z0-9])" + re.escape(phrase).replace("\\ ", r"[-\s]+")
+                        + r"(?![A-Za-z0-9])", low_rest)
+                    if pm and pm.start() <= 25:
+                        phrase_hit = phrase
+                        break
+                if phrase_hit and param["key"].startswith("urine_"):
+                    value_text = phrase_hit.title()
+                    rows.append({
+                        "parameter": param["key"],
+                        "display_name": param["display"],
+                        "original_label": m.group(0),
+                        "value": None,
+                        "value_text": value_text,
+                        "result_type": "text",
+                        "normal_text": "Negative",
+                        "unit": "",
+                        "ref_low": None,
+                        "ref_high": None,
+                        "flag": _flag_for_text(value_text, "Negative"),
+                        "confidence": "medium",
+                    })
+                    seen.add(param["key"])
+                    consumed.append((m.start(), m.end()))
                 continue
             try:
                 value = float(vm.group(0).replace(",", ""))
@@ -578,6 +804,8 @@ def parse_report_text(text):
                 "display_name": param["display"],
                 "original_label": m.group(0),
                 "value": value,
+                "value_text": None,
+                "result_type": "numeric",
                 "unit": unit,
                 "ref_low": ref_low,
                 "ref_high": ref_high,
@@ -587,7 +815,6 @@ def parse_report_text(text):
             seen.add(param["key"])
             consumed.append((m.start(), m.end()))
     return rows
-
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_abbr) if m}
 _MONTHS.update({m.lower(): i for i, m in enumerate(calendar.month_name) if m})
@@ -685,11 +912,21 @@ def extract_text_from_file(path, ext):
             text = "\n".join(page.get_text() for page in doc)
             if len(text.strip()) >= 200:
                 return text, "pdf_text", None
-            parts = []
-            for page in list(doc)[:10]:
-                pix = page.get_pixmap(dpi=300)
-                parts.append(_ocr_image_bytes(pix.tobytes("png")))
-            return "\n".join(parts), "pdf_ocr", None
+            try:
+                parts = []
+                for page in list(doc)[:10]:
+                    pix = page.get_pixmap(dpi=300)
+                    parts.append(_ocr_image_bytes(pix.tobytes("png")))
+                ocr_text = "\n".join(parts)
+                # Short printed PDFs (e.g. prescriptions) may have a
+                # complete text layer under the 200-char lab threshold.
+                if len(ocr_text.strip()) < len(text.strip()):
+                    return text, "pdf_text", None
+                return ocr_text, "pdf_ocr", None
+            except RuntimeError:
+                if text.strip():
+                    return text, "pdf_text", None
+                raise
         return _ocr_image_bytes(Path(path).read_bytes()), "image_ocr", None
     except RuntimeError as e:
         source = "pdf_ocr" if ext == "pdf" else "image_ocr"
@@ -1116,11 +1353,61 @@ def api_lab_parameters():
     u, e = require_user()
     if e:
         return e
+    conn = get_db()
+    aliases = learned_aliases(conn)
+    params = all_lab_params(conn)
+    by_key = {p["key"]: p for p in params}
+    for alias, key in aliases.items():
+        if key in by_key and alias not in by_key[key]["aliases"]:
+            by_key[key]["aliases"] = list(by_key[key]["aliases"]) + [alias]
     return jsonify({"parameters": [
         {"key": p["key"], "display": p["display"],
          "aliases": p["aliases"], "unit": p["unit"],
-         "ref_low": p["ref_low"], "ref_high": p["ref_high"]}
-        for p in LAB_PARAMS]})
+         "ref_low": p["ref_low"], "ref_high": p["ref_high"],
+         "type": p.get("type") or "numeric",
+         "normal_text": p.get("normal_text"),
+         "custom": bool(p.get("custom"))}
+        for p in params]})
+
+
+@app.route("/api/learned-tests")
+def api_learned_tests():
+    _u, e = require_user()
+    if e:
+        return e
+    conn = get_db()
+    customs = rows_to_dicts(conn.execute(
+        "SELECT * FROM custom_parameters ORDER BY display"))
+    aliases = rows_to_dicts(conn.execute(
+        "SELECT * FROM parameter_aliases ORDER BY alias_text"))
+    displays = {p["key"]: p["display"] for p in all_lab_params(conn)}
+    for a in aliases:
+        a["parameter_display"] = displays.get(
+            a["parameter_key"], a["parameter_key"])
+    return jsonify({"custom_parameters": customs, "aliases": aliases})
+
+
+@app.route("/api/learned-tests/alias/<int:alias_id>", methods=["DELETE"])
+def api_learned_alias_delete(alias_id):
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    conn.execute("DELETE FROM parameter_aliases WHERE id=?", (alias_id,))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/learned-tests/custom/<int:custom_id>", methods=["DELETE"])
+def api_learned_custom_delete(custom_id):
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    # Saved lab values keep their display name; only the definition goes.
+    conn.execute("DELETE FROM custom_parameters WHERE id=?", (custom_id,))
+    conn.commit()
+    return jsonify({"ok": True})
 
 
 
@@ -1141,11 +1428,26 @@ for _p in LAB_PARAMS:
         _PARAM_NAME_INDEX.setdefault(_norm_name(_n.replace("_", " ")), _p)
 
 
-def match_lab_param(name):
-    """Exact alias/display/key match (normalized), with light variants."""
+def match_lab_param(name, conn=None):
+    """Exact alias/display/key match (normalized), with light variants.
+
+    Learned aliases and custom parameters are honoured when conn is given;
+    a learned alias wins over a generic built-in name match.
+    """
     q = _norm_name(name)
     if not q:
         return None
+    if conn is not None:
+        params = all_lab_params(conn)
+        by_key = {p["key"]: p for p in params}
+        for alias, key in learned_aliases(conn).items():
+            if _norm_name(alias) == q and key in by_key:
+                return by_key[key]
+        for param in params:
+            if param.get("custom") and q in (
+                    _norm_name(param["display"]),
+                    _norm_name(param["key"].replace("_", " "))):
+                return param
     if q in _PARAM_NAME_INDEX:
         return _PARAM_NAME_INDEX[q]
     variants = [
@@ -1167,8 +1469,8 @@ def _valid_report_date(value):
     return d.isoformat()
 
 
-def _clean_lab_rows(rows):
-    """Validate lab rows. Returns (clean_rows, error_message_or_None)."""
+def _clean_lab_rows(rows, conn=None):
+    """Validate lab rows (numeric or text). Returns (clean, error)."""
     if not isinstance(rows, list) or not rows:
         return None, "Add at least one test value"
     clean = []
@@ -1178,9 +1480,29 @@ def _clean_lab_rows(rows):
         name = str(r.get("display_name") or r.get("test") or "").strip()
         if not name:
             return None, "Row %d: test name is required" % i
-        value = to_float(r.get("value"))
-        if value is None:
-            return None, "Row %d (%s): value must be a number" % (i, name)
+        param = match_lab_param(name, conn)
+        raw_value = r.get("value")
+        value = to_float(raw_value)
+        value_text = str(r.get("value_text") or "").strip() or None
+        if value is None and raw_value not in (None, ""):
+            # Non-numeric value wording, e.g. "Negative", "Trace", "1+".
+            value_text = value_text or str(raw_value).strip()
+        if value is None and not value_text:
+            return None, "Row %d (%s): value is required" % (i, name)
+        if value is None and param and param.get("type") != "text" \
+                and not param.get("custom") \
+                and _norm_text_result(value_text) not in (
+                    _TEXT_NORMAL | _TEXT_ABNORMAL):
+            return None, ("Row %d (%s): value must be a number "
+                          "(or a text result like Negative/Positive)"
+                          % (i, name))
+        result_type = "text" if value is None else "numeric"
+        if param and param.get("type") == "text" and value is not None:
+            # Numeric entry for a text test: keep as printed text.
+            value_text = value_text or (
+                str(int(value)) if float(value).is_integer() else str(value))
+            value = None
+            result_type = "text"
         ref_low = to_float(r.get("ref_low"))
         ref_high = to_float(r.get("ref_high"))
         if r.get("ref_low") not in (None, "") and ref_low is None:
@@ -1190,35 +1512,43 @@ def _clean_lab_rows(rows):
         if ref_low is not None and ref_high is not None and ref_low > ref_high:
             return None, ("Row %d (%s): normal low cannot be higher than "
                           "normal high" % (i, name))
-        param = match_lab_param(name)
         if param:
             parameter, display = param["key"], param["display"]
         else:
             parameter = _slugify(r.get("parameter") or name) or _slugify(name)
             display = name
+        normal_text = (param.get("normal_text") if param
+                       else r.get("normal_text"))
+        flag = (_flag_for_text(value_text, normal_text)
+                if result_type == "text"
+                else _flag_for(value, ref_low, ref_high))
         clean.append({
             "parameter": parameter,
             "display_name": display,
+            "original_label": (str(r.get("original_label")).strip()
+                               if r.get("original_label") else None),
             "value": value,
-            "value_text": r.get("value_text"),
+            "value_text": value_text if result_type == "text" else None,
+            "result_type": result_type,
+            "normal_text": normal_text,
             "unit": str(r.get("unit") or "").strip() or None,
             "ref_low": ref_low,
             "ref_high": ref_high,
-            "flag": _flag_for(value, ref_low, ref_high),
+            "flag": flag,
             "confidence": r.get("confidence"),
         })
     return clean, None
-
 
 def _insert_lab_values(conn, report_id, rows):
     for r in rows:
         conn.execute(
             "INSERT INTO lab_values(report_id,parameter,display_name,value,"
-            "value_text,unit,ref_low,ref_high,flag,confidence)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "value_text,unit,ref_low,ref_high,flag,confidence,result_type)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (report_id, r["parameter"], r["display_name"], r["value"],
              r.get("value_text"), r.get("unit"), r.get("ref_low"),
-             r.get("ref_high"), r.get("flag"), r.get("confidence")))
+             r.get("ref_high"), r.get("flag"), r.get("confidence"),
+             r.get("result_type") or "numeric"))
 
 
 def _duplicate_report_warning(conn, member_id, report_date, lab_name,
@@ -1471,13 +1801,16 @@ def _build_import_preview(conn, u, raw_rows):
             errors.append("Test name missing")
         value_raw = raw.get("value")
         value = None
-        if isinstance(value_raw, (int, float)):
+        value_text = None
+        if isinstance(value_raw, bool):
+            value_text = str(value_raw)
+        elif isinstance(value_raw, (int, float)):
             value = float(value_raw)
         elif _cell_text(value_raw):
             value = to_float(_cell_text(value_raw).lstrip("<>="))
             if value is None:
-                errors.append("Value '%s' is not a number"
-                              % _cell_text(value_raw))
+                # Text result, e.g. Negative / Positive / Trace.
+                value_text = _cell_text(value_raw)
         else:
             errors.append("Value missing")
         ref_low = to_float(raw.get("ref_low"))
@@ -1497,7 +1830,13 @@ def _build_import_preview(conn, u, raw_rows):
                     ref_low = float(rm.group(4))
         if ref_low is not None and ref_high is not None and ref_low > ref_high:
             errors.append("Normal low is higher than normal high")
-        param = match_lab_param(test_name) if test_name else None
+        param = match_lab_param(test_name, conn) if test_name else None
+        if value is None and value_text and param \
+                and param.get("type") != "text" \
+                and not param.get("custom") \
+                and _norm_text_result(value_text) not in (
+                    _TEXT_NORMAL | _TEXT_ABNORMAL):
+            errors.append("Value '%s' is not a number" % value_text)
         unit = _cell_text(raw.get("unit"))
         if param:
             parameter, display = param["key"], param["display"]
@@ -1517,11 +1856,17 @@ def _build_import_preview(conn, u, raw_rows):
             "display_name": display,
             "original_label": test_name if test_name != display else None,
             "value": value,
-            "value_text": _cell_text(value_raw) if value is None else None,
+            "value_text": value_text,
+            "result_type": "text" if value is None else "numeric",
+            "normal_text": param.get("normal_text") if param else None,
             "unit": unit or None,
             "ref_low": ref_low,
             "ref_high": ref_high,
-            "flag": _flag_for(value, ref_low, ref_high),
+            "flag": (_flag_for_text(value_text,
+                                    param.get("normal_text") if param
+                                    else None)
+                     if value is None
+                     else _flag_for(value, ref_low, ref_high)),
             "confidence": "high",
             "errors": errors,
             "warnings": warnings,
@@ -1573,7 +1918,7 @@ def api_reports_extract():
     f.save(str(tmp_path))
     ext = original.rsplit(".", 1)[1].lower()
     text, source_type, error = extract_text_from_file(tmp_path, ext)
-    rows = parse_report_text(text)
+    rows = parse_report_text(text, conn)
     report_date = extract_report_date(text)
     lab_name = extract_lab_name(text)
     duplicate_warning = None
@@ -1586,7 +1931,7 @@ def api_reports_extract():
                 "SELECT parameter, value FROM lab_values WHERE report_id=?",
                 (rep["id"],)).fetchall()}
             common = [k for k in new_vals if k in old
-                      and old[k] is not None
+                      and old[k] is not None and new_vals[k] is not None
                       and abs(old[k] - new_vals[k]) < 0.001]
             if len(common) >= 3 or (common and
                                     len(common) >= len(new_vals) / 2):
@@ -1626,7 +1971,7 @@ def api_reports_create():
         d.get("report_date") or today_local().isoformat())
     if not report_date:
         return err("Report date is required and must be a valid date")
-    clean_rows, row_err = _clean_lab_rows(d.get("rows"))
+    clean_rows, row_err = _clean_lab_rows(d.get("rows"), conn)
     if row_err:
         return err(row_err)
     token = (d.get("temp_token") or "").strip()
@@ -1656,6 +2001,7 @@ def api_reports_create():
          source_type, file_path, original_name, now_iso()))
     report_id = cur.lastrowid
     _insert_lab_values(conn, report_id, clean_rows)
+    learn_from_rows(conn, clean_rows, u["id"])
     conn.commit()
     return jsonify(_report_obj(conn, report_id)), 201
 
@@ -1769,7 +2115,7 @@ def api_report_update(report_id):
     report_date = _valid_report_date(d.get("report_date"))
     if not report_date:
         return err("Report date is required and must be a valid date")
-    clean_rows, row_err = _clean_lab_rows(d.get("rows"))
+    clean_rows, row_err = _clean_lab_rows(d.get("rows"), conn)
     if row_err:
         return err(row_err)
     lab_name = d.get("lab_name", row["lab_name"])
@@ -1783,6 +2129,7 @@ def api_report_update(report_id):
         conn.execute("DELETE FROM lab_values WHERE report_id=?",
                      (report_id,))
         _insert_lab_values(conn, report_id, clean_rows)
+        learn_from_rows(conn, clean_rows, u["id"])
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1831,7 +2178,7 @@ def api_reports_excel_template():
         "   or a real Excel date cell.",
         "4. Test names like SGPT, Serum Creatinine, Fasting Blood Sugar",
         "   are matched automatically. Unknown tests save as custom.",
-        "5. Value must be a number. Unit / Normal Low / Normal High can",
+        "5. Value can be a number or text (Negative, Positive, Trace).",
         "   be left blank - typical values are filled in the preview.",
         "6. Delete the 3 example rows before uploading your data.",
         "7. Nothing is saved until you check the preview in the app and",
@@ -1925,7 +2272,7 @@ def api_reports_excel_import():
             continue
         valid_rows = []
         for r in rows:
-            clean, row_err = _clean_lab_rows([r])
+            clean, row_err = _clean_lab_rows([r], conn)
             if row_err:
                 skipped += 1
                 errors.append("%s: %s (skipped)" % (label, row_err))
@@ -1945,6 +2292,7 @@ def api_reports_excel_import():
                 (member_id, report_date, lab_name, "excel", None,
                  original_name, now_iso()))
             _insert_lab_values(conn, cur.lastrowid, valid_rows)
+            learn_from_rows(conn, valid_rows, u["id"])
             conn.execute("RELEASE excel_report")
             conn.commit()
         except Exception as exc:
@@ -1978,7 +2326,7 @@ def api_member_parameters(member_id):
     for r in conn.execute(
             "SELECT lv.parameter, COUNT(*) AS c FROM lab_values lv"
             " JOIN reports rp ON rp.id=lv.report_id"
-            " WHERE rp.member_id=? AND lv.value IS NOT NULL"
+            " WHERE rp.member_id=?"
             " GROUP BY lv.parameter", (member_id,)).fetchall():
         latest = conn.execute(
             "SELECT lv.*, rp.report_date FROM lab_values lv"
@@ -1991,6 +2339,8 @@ def api_member_parameters(member_id):
             "display_name": latest["display_name"],
             "count": r["c"],
             "latest_value": latest["value"],
+            "latest_value_text": latest["value_text"],
+            "result_type": latest["result_type"] or "numeric",
             "latest_date": latest["report_date"],
             "unit": latest["unit"],
             "flag": latest["flag"],
@@ -2011,9 +2361,10 @@ def api_member_trends(member_id):
     rows = conn.execute(
         "SELECT lv.*, rp.report_date FROM lab_values lv"
         " JOIN reports rp ON rp.id=lv.report_id"
-        " WHERE rp.member_id=? AND lv.parameter=? AND lv.value IS NOT NULL"
+        " WHERE rp.member_id=? AND lv.parameter=?"
         " ORDER BY rp.report_date, lv.id", (member_id, parameter)).fetchall()
-    param = PARAMS_BY_KEY.get(parameter, {})
+    param = next((p for p in all_lab_params(conn)
+                  if p["key"] == parameter), {})
     latest = rows[-1] if rows else None
     return jsonify({
         "parameter": parameter,
@@ -2022,7 +2373,12 @@ def api_member_trends(member_id):
         "unit": latest["unit"] if latest else param.get("unit"),
         "ref_low": latest["ref_low"] if latest else param.get("ref_low"),
         "ref_high": latest["ref_high"] if latest else param.get("ref_high"),
+        "result_type": (latest["result_type"] if latest else None)
+                       or param.get("type") or "numeric",
+        "normal_text": param.get("normal_text"),
         "points": [{"date": r["report_date"], "value": r["value"],
+                    "value_text": r["value_text"],
+                    "result_type": r["result_type"] or "numeric",
                     "flag": r["flag"]} for r in rows],
     })
 
@@ -3255,9 +3611,28 @@ def _dose_buttons(meds, slot, dose_date):
     return buttons
 
 
+def _maybe_auto_backup(conn):
+    """Daily automatic backup (default 02:00 local, keep last 7 auto)."""
+    try:
+        if setting_get("backup_enabled", "1", conn=conn) == "0":
+            return
+        backup_time = setting_get("backup_time", "02:00", conn=conn) or "02:00"
+        now = now_local()
+        if now.strftime("%H:%M") < backup_time:
+            return
+        today_s = now.date().isoformat()
+        if setting_get("last_auto_backup_date", conn=conn) == today_s:
+            return
+        setting_set("last_auto_backup_date", today_s, conn=conn)
+        create_backup("auto")
+    except Exception:
+        pass
+
+
 def _scheduler_tick():
     conn = connect()
     try:
+        _maybe_auto_backup(conn)
         if not telegram_token(conn):
             return
         now = now_local()
@@ -3527,16 +3902,409 @@ if os.environ.get("FHC_DISABLE_THREADS") != "1":
 
 
 # --------------------------------------------------------------------------
-# Backup
+# Prescription -> medicines
 # --------------------------------------------------------------------------
 
-@app.route("/api/backup")
-def api_backup():
-    _u, e = require_admin()
+def _prescription_timing(line):
+    low = " " + line.lower() + " "
+    m = re.search(r"([0-9½¼.]+)\s*[-–]\s*([0-9½¼.]+)\s*[-–]\s*([0-9½¼.]+)"
+                  r"(?:\s*[-–]\s*([0-9½¼.]+))?", line)
+    if m:
+        parts = [m.group(i) for i in range(1, 5)]
+        slot_names = ["morning", "afternoon", "evening", "night"] \
+            if parts[3] is not None else ["morning", "afternoon", "night"]
+        # 1-0-1 convention is morning-afternoon-night in India; a zero
+        # afternoon with morning+night set stays morning+night.
+        timings, qty = [], 1
+        for slot, part in zip(slot_names, parts):
+            if part is None:
+                continue
+            val = {"½": 0.5, "¼": 0.25}.get(part)
+            if val is None:
+                try:
+                    val = float(part)
+                except ValueError:
+                    val = 0
+            if val > 0:
+                timings.append(slot)
+                qty = val
+        if timings:
+            return timings, qty
+    if re.search(r"\b(qid|four times|4 times)\b", low):
+        return ["morning", "afternoon", "evening", "night"], 1
+    if re.search(r"\b(tds|tid|thrice|three times|3 times)\b", low):
+        return ["morning", "afternoon", "night"], 1
+    if re.search(r"\b(bd|bid|twice|two times|2 times)\b", low):
+        return ["morning", "night"], 1
+    if re.search(r"\b(hs|at bedtime|bed time|night)\b", low):
+        return ["night"], 1
+    if re.search(r"\b(od|once|daily|morning)\b", low):
+        return ["morning"], 1
+    if "evening" in low:
+        return ["evening"], 1
+    if "afternoon" in low:
+        return ["afternoon"], 1
+    return [], 1
+
+
+def parse_prescription_text(conn, text):
+    """Match prescription lines to the medicine catalog.
+
+    Returns (matched, unmatched_lines, doctor_guess).
+    """
+    catalog = conn.execute(
+        "SELECT * FROM medicine_catalog ORDER BY LENGTH(brand) DESC"
+    ).fetchall()
+    matched, unmatched, seen = [], [], set()
+    doctor = None
+    for raw in (text or "").splitlines():
+        line = re.sub(r"\s+", " ", raw).strip(" |-•·")
+        if len(line) < 3:
+            continue
+        if doctor is None:
+            dm = re.search(r"\bDr\.?\s+([A-Z][A-Za-z.]+(?:\s+[A-Z][A-Za-z.]+){0,2})",
+                           line)
+            if dm:
+                doctor = "Dr " + dm.group(1).strip()
+        low = line.lower()
+        hit = None
+        for cat in catalog:
+            for phrase in (cat["brand"], cat["generic"]):
+                if not phrase or len(phrase) < 4:
+                    continue
+                if re.search(r"(?<![A-Za-z0-9])" + re.escape(phrase.lower())
+                             + r"(?![A-Za-z0-9])", low):
+                    hit = cat
+                    break
+            if hit:
+                break
+        if not hit:
+            # Keep plausible medicine lines for manual review.
+            if re.search(r"\b(tab|tablet|cap|capsule|syp|syrup|inj|injection|"
+                         r"cream|drops|inhaler|mg|ml)\b", low) \
+                    and len(line) <= 140:
+                unmatched.append(line)
+            continue
+        if hit["id"] in seen:
+            continue
+        seen.add(hit["id"])
+        timings, qty = _prescription_timing(line)
+        food = None
+        if re.search(r"\b(before food|before meal|empty stomach|bf)\b", low):
+            food = "before"
+        elif re.search(r"\b(after food|after meal|af)\b", low):
+            food = "after"
+        strength = hit["strength"]
+        sm = re.search(r"(\d+(?:\.\d+)?\s*(?:mg|mcg|g|ml|iu))", low)
+        if sm:
+            strength = sm.group(1).replace(" ", " ").strip()
+        stock = 0
+        dm2 = re.search(r"(?:x|for)?\s*(\d+)\s*(?:days?|d)\b", low)
+        if dm2 and timings:
+            stock = int(dm2.group(1)) * len(timings) * qty
+        matched.append({
+            "catalog_id": hit["id"], "name": hit["brand"],
+            "generic": hit["generic"], "strength": strength,
+            "form": hit["form"], "qty_per_dose": qty,
+            "timings": timings, "food": food, "stock": stock,
+            "doctor": doctor, "original_line": line,
+            "warnings": [],
+        })
+    return matched, unmatched[:20], doctor
+
+
+@app.route("/api/members/<int:member_id>/prescription/extract",
+           methods=["POST"])
+def api_prescription_extract(member_id):
+    u, e = require_member_access(member_id)
     if e:
         return e
-    buf = io.BytesIO()
-    # Consistent DB snapshot via sqlite backup API.
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return err("File required")
+    if not allowed_file(f.filename):
+        return err("Only PDF, JPG, PNG or WEBP files allowed")
+    conn = get_db()
+    original = secure_filename(f.filename)
+    token = secrets.token_hex(16)
+    tmp_path = TMP_DIR / ("%s_%s" % (token, original))
+    f.save(str(tmp_path))
+    ext = original.rsplit(".", 1)[1].lower()
+    text, source_type, error = extract_text_from_file(tmp_path, ext)
+    matched, unmatched, doctor = parse_prescription_text(conn, text)
+    for med in matched:
+        med["warnings"] = medicine_warnings(
+            conn, member_id, med["name"], med["generic"])
+        med["doctor"] = med["doctor"] or doctor
+    return jsonify({
+        "temp_token": token, "original_name": original,
+        "source_type": source_type, "doctor": doctor,
+        "visit_date": extract_report_date(text),
+        "medicines": matched, "unmatched_lines": unmatched,
+        "raw_text": (text or "")[:4000], "error": error,
+    })
+
+
+@app.route("/api/members/<int:member_id>/prescription/save",
+           methods=["POST"])
+def api_prescription_save(member_id):
+    u, e = require_member_access(member_id)
+    if e:
+        return e
+    d = body()
+    meds_in = d.get("medicines")
+    if not isinstance(meds_in, list) or not meds_in:
+        return err("Add at least one medicine")
+    conn = get_db()
+    # Store original prescription as a document first.
+    document_id = None
+    token = (d.get("temp_token") or "").strip()
+    if token:
+        if not re.fullmatch(r"[0-9a-f]{32}", token):
+            return err("Invalid temp_token")
+        matches = sorted(TMP_DIR.glob(token + "_*"))
+        if not matches:
+            return err("Uploaded file expired, please upload again", 410)
+        src = matches[0]
+        original = d.get("original_name") or src.name[len(token) + 1:]
+        ext = src.suffix.lstrip(".").lower() or "bin"
+        stored = "%s.%s" % (secrets.token_hex(16), ext)
+        src.replace(DOCUMENTS_DIR / stored)
+        visit = d.get("visit") or {}
+        cur = conn.execute(
+            "INSERT INTO documents(member_id,pet_id,doc_type,title,"
+            "file_path,original_name,doc_date,created_at)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (member_id, None, "prescription",
+             "Prescription" + ((" - " + visit["doctor"])
+                                if visit.get("doctor") else ""),
+             "uploads/documents/" + stored, original,
+             visit.get("visit_date") or today_local().isoformat(),
+             now_iso()))
+        document_id = cur.lastrowid
+    created, all_warnings = [], []
+    for med_in in meds_in:
+        if not isinstance(med_in, dict):
+            continue
+        vals = _medicine_from_body(conn, med_in, member_id)
+        if not (vals["name"] or "").strip():
+            continue
+        warnings = medicine_warnings(conn, member_id, vals["name"],
+                                     vals["generic"])
+        all_warnings.extend(
+            "%s: %s" % (vals["name"], w) for w in warnings)
+        if med_in.get("save_to_database"):
+            exists = conn.execute(
+                "SELECT id FROM medicine_catalog WHERE lower(brand)=?"
+                " AND coalesce(strength,'')=?",
+                (vals["name"].strip().lower(),
+                 vals.get("strength") or "")).fetchone()
+            if not exists:
+                conn.execute(
+                    "INSERT INTO medicine_catalog(brand,generic,strength,"
+                    "form,category,custom) VALUES(?,?,?,?,?,1)",
+                    (vals["name"].strip(), vals.get("generic"),
+                     vals.get("strength"), vals.get("form") or "Tablet",
+                     med_in.get("category") or "Other"))
+        cols = list(vals.keys())
+        cur = conn.execute(
+            "INSERT INTO medicines(%s) VALUES(%s)"
+            % (",".join(cols), ",".join("?" * len(cols))),
+            [vals[c] for c in cols])
+        created.append(cur.lastrowid)
+    if not created:
+        conn.rollback()
+        return err("Add at least one medicine with a name")
+    visit_id = None
+    if d.get("create_visit"):
+        visit = d.get("visit") or {}
+        cur = conn.execute(
+            "INSERT INTO doctor_visits(member_id,visit_date,doctor,"
+            "speciality,problem,advice,next_visit,document_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (member_id,
+             visit.get("visit_date") or today_local().isoformat(),
+             visit.get("doctor"), visit.get("speciality"),
+             visit.get("problem"),
+             visit.get("advice") or "Prescription uploaded",
+             visit.get("next_visit"), document_id))
+        visit_id = cur.lastrowid
+    conn.commit()
+    return jsonify({"ok": True, "medicines_created": len(created),
+                    "medicine_ids": created, "visit_id": visit_id,
+                    "document_id": document_id,
+                    "warnings": all_warnings}), 201
+
+
+# --------------------------------------------------------------------------
+# Global search
+# --------------------------------------------------------------------------
+
+@app.route("/api/search")
+def api_search():
+    u, e = require_user()
+    if e:
+        return e
+    q = (request.args.get("q") or "").strip()
+    if len(q) < 2:
+        return jsonify({"query": q, "groups": {}})
+    conn = get_db()
+    member_ids = visible_member_ids(conn, u)
+    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%") \
+        .replace("_", "\\_") + "%"
+    groups = {}
+
+    def add(group, items):
+        if items:
+            groups[group] = items[:10]
+
+    if member_ids:
+        marks = ",".join("?" * len(member_ids))
+        add("members", [{
+            "title": r["name"], "subtitle": "Family member",
+            "member_id": r["id"], "tab": "overview",
+        } for r in conn.execute(
+            "SELECT * FROM members WHERE id IN (%s) AND (name LIKE ?"
+            " ESCAPE '\\' OR conditions LIKE ? ESCAPE '\\'"
+            " OR allergies LIKE ? ESCAPE '\\') LIMIT 10" % marks,
+            member_ids + [like, like, like])])
+        add("lab", [{
+            "title": "%s: %s" % (r["display_name"],
+                                 r["value_text"] if r["value"] is None
+                                 else _fmt_num(r["value"])),
+            "subtitle": "%s · report %s" % (r["member_name"],
+                                            r["report_date"]),
+            "date": r["report_date"], "member_id": r["member_id"],
+            "tab": "reports", "report_id": r["report_id"],
+        } for r in conn.execute(
+            "SELECT lv.*, rp.report_date, rp.member_id,"
+            " mb.name AS member_name FROM lab_values lv"
+            " JOIN reports rp ON rp.id=lv.report_id"
+            " JOIN members mb ON mb.id=rp.member_id"
+            " WHERE rp.member_id IN (%s) AND (lv.display_name LIKE ?"
+            " ESCAPE '\\' OR lv.value_text LIKE ? ESCAPE '\\'"
+            " OR rp.lab_name LIKE ? ESCAPE '\\')"
+            " ORDER BY rp.report_date DESC LIMIT 10" % marks,
+            member_ids + [like, like, like])])
+        add("medicines", [{
+            "title": "%s %s" % (r["name"], r["strength"] or ""),
+            "subtitle": "%s · %s" % (r["member_name"],
+                                     "current" if r["active"] else "past"),
+            "member_id": r["member_id"], "tab": "medicines",
+        } for r in conn.execute(
+            "SELECT md.*, mb.name AS member_name FROM medicines md"
+            " JOIN members mb ON mb.id=md.member_id"
+            " WHERE md.member_id IN (%s) AND (md.name LIKE ? ESCAPE '\\'"
+            " OR md.generic LIKE ? ESCAPE '\\' OR md.doctor LIKE ?"
+            " ESCAPE '\\') ORDER BY md.active DESC LIMIT 10" % marks,
+            member_ids + [like, like, like])])
+        add("visits", [{
+            "title": r["doctor"] or "Doctor visit",
+            "subtitle": "%s · %s" % (r["member_name"],
+                                     r["problem"] or r["speciality"] or ""),
+            "date": r["visit_date"], "member_id": r["member_id"],
+            "tab": "visits",
+        } for r in conn.execute(
+            "SELECT dv.*, mb.name AS member_name FROM doctor_visits dv"
+            " JOIN members mb ON mb.id=dv.member_id"
+            " WHERE dv.member_id IN (%s) AND (dv.doctor LIKE ?"
+            " ESCAPE '\\' OR dv.problem LIKE ? ESCAPE '\\'"
+            " OR dv.advice LIKE ? ESCAPE '\\'"
+            " OR dv.speciality LIKE ? ESCAPE '\\')"
+            " ORDER BY dv.visit_date DESC LIMIT 10" % marks,
+            member_ids + [like, like, like, like])])
+        add("documents", [{
+            "title": r["title"] or r["original_name"] or "Document",
+            "subtitle": "%s · %s" % (r["member_name"] or "Pet",
+                                     r["doc_type"] or ""),
+            "date": r["doc_date"], "member_id": r["member_id"],
+            "pet_id": r["pet_id"], "tab": "documents",
+        } for r in conn.execute(
+            "SELECT dc.*, mb.name AS member_name FROM documents dc"
+            " LEFT JOIN members mb ON mb.id=dc.member_id"
+            " WHERE (dc.member_id IN (%s) OR dc.pet_id IS NOT NULL)"
+            " AND (dc.title LIKE ? ESCAPE '\\' OR dc.doc_type LIKE ?"
+            " ESCAPE '\\' OR dc.original_name LIKE ? ESCAPE '\\')"
+            " ORDER BY dc.id DESC LIMIT 10" % marks,
+            member_ids + [like, like, like])])
+        add("vitals", [{
+            "title": r["note"], "subtitle": "%s · %s note"
+            % (r["member_name"], r["type"]),
+            "date": r["recorded_at"], "member_id": r["member_id"],
+            "tab": "vitals",
+        } for r in conn.execute(
+            "SELECT vt.*, mb.name AS member_name FROM vitals vt"
+            " JOIN members mb ON mb.id=vt.member_id"
+            " WHERE vt.member_id IN (%s) AND vt.note LIKE ? ESCAPE '\\'"
+            " ORDER BY vt.recorded_at DESC LIMIT 10" % marks,
+            member_ids + [like])])
+    add("catalog", [{
+        "title": "%s %s" % (r["brand"], r["strength"] or ""),
+        "subtitle": "Medicine database · %s" % (r["generic"] or ""),
+        "tab": "catalog",
+    } for r in conn.execute(
+        "SELECT * FROM medicine_catalog WHERE brand LIKE ? ESCAPE '\\'"
+        " OR generic LIKE ? ESCAPE '\\' ORDER BY brand LIMIT 10",
+        [like, like])])
+    add("pets", [{
+        "title": r["title"], "subtitle": "%s · %s" % (r["pet_name"],
+                                                      r["log_type"]),
+        "date": r["log_date"], "pet_id": r["pet_id"], "tab": "pet",
+    } for r in conn.execute(
+        "SELECT pl.*, pt.name AS pet_name FROM pet_logs pl"
+        " JOIN pets pt ON pt.id=pl.pet_id"
+        " WHERE pl.title LIKE ? ESCAPE '\\' OR pl.details LIKE ?"
+        " ESCAPE '\\' OR pt.name LIKE ? ESCAPE '\\'"
+        " ORDER BY pl.log_date DESC LIMIT 10", [like, like, like])])
+    return jsonify({"query": q, "groups": groups})
+
+
+# --------------------------------------------------------------------------
+# Backup + restore
+# --------------------------------------------------------------------------
+
+_BACKUP_NAME_RE = re.compile(
+    r"^fhc-backup-(auto|manual|pre-restore)-\d{8}-\d{6}(-\d+)?\.zip$")
+
+
+def _backup_files():
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    out = []
+    # Newest first by mtime (same-second suffix names do not sort well).
+    paths = sorted(BACKUPS_DIR.glob("fhc-backup-*.zip"),
+                   key=lambda q: q.stat().st_mtime, reverse=True)
+    for path in paths:
+        m = _BACKUP_NAME_RE.match(path.name)
+        if not m:
+            continue
+        st = path.stat()
+        out.append({
+            "name": path.name, "kind": m.group(1),
+            "size": st.st_size,
+            "created_at": datetime.fromtimestamp(
+                st.st_mtime, tz()).strftime("%Y-%m-%d %H:%M:%S"),
+        })
+    return out
+
+
+def create_backup(kind="manual"):
+    """Create a backup zip in DATA_DIR/backups; returns file info dict.
+
+    Zip holds manifest.json, family_health.db (consistent snapshot via
+    sqlite backup API) and uploads/. Auto backups prune to last 7;
+    manual/pre-restore backups are never auto-deleted.
+    """
+    if kind not in ("auto", "manual", "pre-restore"):
+        kind = "manual"
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = now_local().strftime("%Y%m%d-%H%M%S")
+    name = "fhc-backup-%s-%s.zip" % (kind, stamp)
+    dest = BACKUPS_DIR / name
+    suffix = 1
+    while dest.exists():
+        suffix += 1
+        name = "fhc-backup-%s-%s-%d.zip" % (kind, stamp, suffix)
+        dest = BACKUPS_DIR / name
     snapshot = TMP_DIR / ("backup-%s.db" % secrets.token_hex(6))
     src = connect()
     dst = sqlite3.connect(str(snapshot))
@@ -3546,7 +4314,10 @@ def api_backup():
         dst.close()
         src.close()
     try:
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        with zipfile.ZipFile(str(dest), "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("manifest.json", json.dumps({
+                "app": "family-health-central", "kind": kind,
+                "created_at": now_iso(), "version": 1}))
             zf.write(str(snapshot), "family_health.db")
             if UPLOADS_DIR.is_dir():
                 for path in sorted(UPLOADS_DIR.rglob("*")):
@@ -3558,11 +4329,191 @@ def api_backup():
             snapshot.unlink()
         except OSError:
             pass
-    buf.seek(0)
-    filename = "family-health-backup-%s.zip" % today_local().isoformat()
-    return send_file(buf, as_attachment=True, download_name=filename,
+    if kind == "auto":
+        autos = [b for b in _backup_files() if b["kind"] == "auto"]
+        for old in autos[7:]:
+            try:
+                (BACKUPS_DIR / old["name"]).unlink()
+            except OSError:
+                pass
+    info = [b for b in _backup_files() if b["name"] == name]
+    return info[0] if info else {"name": name, "kind": kind,
+                                  "size": dest.stat().st_size,
+                                  "created_at": now_iso()}
+
+
+def _backup_path_or_404(name):
+    if not _BACKUP_NAME_RE.match(name or ""):
+        return None
+    path = BACKUPS_DIR / name
+    return path if path.is_file() else None
+
+
+@app.route("/api/backups")
+def api_backups_list():
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    backups = _backup_files()
+    return jsonify({
+        "backups": backups,
+        "settings": {
+            "enabled": setting_get("backup_enabled", "1", conn=conn) != "0",
+            "time": setting_get("backup_time", "02:00", conn=conn),
+            "keep_auto": 7,
+            "last_auto_backup_date": setting_get(
+                "last_auto_backup_date", conn=conn),
+        },
+        "last_backup": backups[0] if backups else None,
+    })
+
+
+@app.route("/api/backups/settings", methods=["PUT"])
+def api_backups_settings():
+    _u, e = require_admin()
+    if e:
+        return e
+    d = body()
+    conn = get_db()
+    if "enabled" in d:
+        setting_set("backup_enabled", "1" if d["enabled"] else "0",
+                    conn=conn)
+    if "time" in d:
+        tm = str(d["time"] or "").strip()
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", tm):
+            return err("Backup time must be HH:MM (24-hour)")
+        setting_set("backup_time", tm, conn=conn)
+    return jsonify({"ok": True,
+                    "enabled": setting_get("backup_enabled", "1",
+                                           conn=conn) != "0",
+                    "time": setting_get("backup_time", "02:00", conn=conn)})
+
+
+@app.route("/api/backups", methods=["POST"])
+def api_backups_create():
+    _u, e = require_admin()
+    if e:
+        return e
+    info = create_backup("manual")
+    return jsonify({"ok": True, "backup": info}), 201
+
+
+@app.route("/api/backups/<name>/download")
+def api_backups_download(name):
+    _u, e = require_admin()
+    if e:
+        return e
+    path = _backup_path_or_404(name)
+    if not path:
+        return err("Backup not found", 404)
+    return send_file(str(path), as_attachment=True, download_name=name,
                      mimetype="application/zip")
 
+
+@app.route("/api/backups/<name>", methods=["DELETE"])
+def api_backups_delete(name):
+    _u, e = require_admin()
+    if e:
+        return e
+    path = _backup_path_or_404(name)
+    if not path:
+        return err("Backup not found", 404)
+    path.unlink()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/backups/<name>/restore", methods=["POST"])
+def api_backups_restore(name):
+    _u, e = require_admin()
+    if e:
+        return e
+    if str(body().get("confirm") or "").strip() != "RESTORE":
+        return err("Type RESTORE to confirm restore")
+    path = _backup_path_or_404(name)
+    if not path:
+        return err("Backup not found", 404)
+    # Validate zip structure + DB integrity before touching live data.
+    try:
+        zf = zipfile.ZipFile(str(path))
+        names = zf.namelist()
+    except Exception:
+        return err("Backup file is not a valid zip")
+    if "family_health.db" not in names:
+        return err("Backup is missing family_health.db")
+    for entry in names:
+        if entry.startswith("/") or ".." in Path(entry).parts:
+            return err("Backup contains unsafe paths")
+        if not (entry in ("family_health.db", "manifest.json")
+                or entry.startswith("uploads/")):
+            return err("Backup contains unexpected file: %s" % entry)
+    check_db = TMP_DIR / ("restore-check-%s.db" % secrets.token_hex(6))
+    try:
+        check_db.write_bytes(zf.read("family_health.db"))
+        probe = sqlite3.connect(str(check_db))
+        try:
+            integrity = probe.execute(
+                "PRAGMA integrity_check").fetchone()[0]
+            tables = {r[0] for r in probe.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            probe.close()
+    except Exception as exc:
+        return err("Backup database could not be read: %s" % exc)
+    finally:
+        try:
+            check_db.unlink()
+        except OSError:
+            pass
+    if integrity != "ok":
+        return err("Backup database failed integrity check")
+    if not {"users", "members", "reports"}.issubset(tables):
+        return err("Backup database is missing required tables")
+    # Safety backup of current state first.
+    safety = create_backup("pre-restore")
+    # Close this request's DB connection before replacing the file.
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            Path(str(DB_PATH) + suffix).unlink()
+        except OSError:
+            pass
+    DB_PATH.write_bytes(zf.read("family_health.db"))
+    # Replace uploads: move current aside, extract, drop the old copy.
+    old_uploads = DATA_DIR / ("uploads-old-%s" % secrets.token_hex(4))
+    if UPLOADS_DIR.is_dir():
+        UPLOADS_DIR.rename(old_uploads)
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    for entry in names:
+        if entry.startswith("uploads/") and not entry.endswith("/"):
+            dest = DATA_DIR / entry
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(zf.read(entry))
+    for sub in (REPORTS_DIR, DOCUMENTS_DIR):
+        sub.mkdir(parents=True, exist_ok=True)
+    if old_uploads.is_dir():
+        import shutil
+        shutil.rmtree(old_uploads, ignore_errors=True)
+    zf.close()
+    init_db()
+    session.clear()
+    return jsonify({"ok": True, "restored": name,
+                    "pre_restore_backup": safety["name"],
+                    "relogin_required": True})
+
+
+@app.route("/api/backup")
+def api_backup():
+    """Legacy endpoint: create a manual backup and download it."""
+    _u, e = require_admin()
+    if e:
+        return e
+    info = create_backup("manual")
+    return send_file(str(BACKUPS_DIR / info["name"]), as_attachment=True,
+                     download_name=info["name"],
+                     mimetype="application/zip")
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=PORT)

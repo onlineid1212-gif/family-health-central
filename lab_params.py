@@ -116,6 +116,34 @@ _RAW = [
     ("transferrin", "Transferrin", ["Serum Transferrin", "Transferrin"], "mg/dL", 170, 370, 1000),
 ]
 
+# Text-result parameters: key, display, aliases, normal_text
+# (expected normal result; abnormal wording is flagged in app.py).
+_TEXT_RAW = [
+    ("hiv", "HIV", ["HIV I & II", "HIV 1 & 2", "HIV Antibody", "HIV"], "Negative"),
+    ("hbsag", "HBsAg", ["HBsAg", "Hepatitis B Surface Antigen", "Australia Antigen"], "Negative"),
+    ("hcv", "Anti-HCV", ["Anti HCV", "HCV Antibody", "Anti-HCV", "HCV"], "Negative"),
+    ("vdrl", "VDRL", ["VDRL", "RPR"], "Negative"),
+    ("pregnancy_test", "Urine Pregnancy Test", ["Urine Pregnancy Test", "Pregnancy Test", "UPT"], "Negative"),
+    ("malaria_antigen", "Malaria Antigen", ["Malaria Antigen", "MP Antigen", "Malarial Parasite Antigen"], "Negative"),
+    ("dengue_ns1", "Dengue NS1 Antigen", ["Dengue NS1 Antigen", "Dengue NS1", "NS1 Antigen"], "Negative"),
+    ("dengue_igg", "Dengue IgG", ["Dengue IgG"], "Negative"),
+    ("dengue_igm", "Dengue IgM", ["Dengue IgM"], "Negative"),
+    ("widal", "Widal Test", ["Widal Test", "Widal"], "Negative"),
+    ("sputum_afb", "Sputum AFB", ["Sputum AFB", "AFB Smear", "Sputum for AFB"], "Negative"),
+    ("culture_result", "Culture Result", ["Culture & Sensitivity", "Culture and Sensitivity", "Culture Result", "Culture"], "No growth"),
+    ("stool_occult_blood", "Stool Occult Blood", ["Stool Occult Blood", "Occult Blood"], "Negative"),
+    ("urine_colour", "Urine Colour", ["Urine Colour", "Urine Color", "Colour (Urine)", "Color"], "Pale Yellow"),
+    ("urine_appearance", "Urine Appearance", ["Urine Appearance", "Appearance"], "Clear"),
+    ("urine_protein_qual", "Urine Protein (Qualitative)", ["Urine Albumin Qualitative", "Albumin (Urine)", "Protein (Qualitative)"], "Negative"),
+    ("urine_glucose_qual", "Urine Sugar (Qualitative)", ["Urine Sugar Qualitative", "Sugar (Qualitative)"], "Negative"),
+    ("urine_ketones", "Urine Ketones", ["Urine Ketones", "Ketone Bodies", "Ketones"], "Negative"),
+    ("urine_blood", "Urine Blood", ["Urine Blood", "Blood (Urine)"], "Negative"),
+    ("urine_bilirubin", "Urine Bilirubin", ["Urine Bilirubin", "Bilirubin (Urine)"], "Negative"),
+    ("urine_urobilinogen", "Urine Urobilinogen", ["Urine Urobilinogen", "Urobilinogen"], "Normal"),
+    ("urine_nitrite", "Urine Nitrite", ["Urine Nitrite", "Nitrite"], "Negative"),
+    ("urine_leukocyte_esterase", "Urine Leukocyte Esterase", ["Leukocyte Esterase", "Urine Leukocyte Esterase"], "Negative"),
+]
+
 LAB_PARAMS = [
     {
         "key": key,
@@ -125,8 +153,23 @@ LAB_PARAMS = [
         "ref_low": ref_low,
         "ref_high": ref_high,
         "plausible_max": plausible_max,
+        "type": "numeric",
+        "normal_text": None,
     }
     for key, display, aliases, unit, ref_low, ref_high, plausible_max in _RAW
+] + [
+    {
+        "key": key,
+        "display": display,
+        "aliases": aliases,
+        "unit": "",
+        "ref_low": None,
+        "ref_high": None,
+        "plausible_max": None,
+        "type": "text",
+        "normal_text": normal_text,
+    }
+    for key, display, aliases, normal_text in _TEXT_RAW
 ]
 
 PARAMS_BY_KEY = {p["key"]: p for p in LAB_PARAMS}

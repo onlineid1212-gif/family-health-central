@@ -482,6 +482,215 @@ check("excel row cap", client.post(
     data={"file": (io.BytesIO(big_csv.encode()), "big.csv")},
     content_type="multipart/form-data").status_code == 400)
 
+
+# ---- top-5: text results + OCR learning ----
+TEXT_SAMPLE = """City Diagnostics Laboratory
+Report Date: 20/12/2026
+HIV Negative
+HBsAg Positive
+Anti-HCV Non-Reactive
+Urine Colour Pale Yellow
+Appearance Clear
+Urine Protein Trace
+Ketones Nil
+Dengue NS1 Negative
+Culture No growth
+"""
+trows = {r["parameter"]: r for r in fhc.parse_report_text(TEXT_SAMPLE)}
+check("text HIV negative normal", trows["hiv"]["value_text"] == "Negative"
+      and trows["hiv"]["flag"] == "" and trows["hiv"]["result_type"] == "text")
+check("text HBsAg positive flagged", trows["hbsag"]["value_text"] == "Positive"
+      and trows["hbsag"]["flag"] == "H")
+check("text HCV non-reactive normal",
+      trows["hcv"]["flag"] == "")
+check("text urine protein trace flagged",
+      trows["urine_protein"]["value_text"] == "Trace"
+      and trows["urine_protein"]["flag"] == "H")
+check("text culture no growth normal",
+      trows["culture_result"]["value_text"] == "No growth"
+      and trows["culture_result"]["flag"] == "")
+# save text report + trend history
+r = client.post("/api/reports", json={
+    "member_id": father, "report_date": "2026-12-20",
+    "lab_name": "City Diagnostics",
+    "rows": list(trows.values())})
+check("save text report", r.status_code == 201, r.get_data(as_text=True)[:300])
+text_rep = r.get_json()["id"]
+tvals = client.get(f"/api/reports/{text_rep}").get_json()["values"]
+check("text values stored", any(v["parameter"] == "hbsag"
+      and v["value_text"] == "Positive" and v["value"] is None
+      and v["result_type"] == "text" for v in tvals))
+trend = client.get(
+    f"/api/members/{father}/trends?parameter=hbsag").get_json()
+check("text trend history", trend["result_type"] == "text"
+      and trend["points"][0]["value_text"] == "Positive")
+params = client.get(f"/api/members/{father}/parameters").get_json()
+check("text param listed", any(x["parameter"] == "hiv"
+      and x["latest_value_text"] == "Negative" for x in params))
+# edit text value
+r = client.put(f"/api/reports/{text_rep}", json={
+    "member_id": father, "report_date": "2026-12-20",
+    "lab_name": "City Diagnostics",
+    "rows": [{"display_name": "HBsAg", "value": "Negative"},
+             {"display_name": "HIV", "value": "Negative"}]})
+check("edit text report", r.status_code == 200
+      and r.get_json()["abnormal_count"] == 0, r.get_data(as_text=True)[:300])
+# excel text value
+text_csv = ("Member,Date,Lab,Test,Value\n"
+            "Father,2026-12-21,Lab A,HIV,Negative\n"
+            "Father,2026-12-21,Lab A,HBsAg,Positive\n")
+r = client.post("/api/reports/excel-preview",
+                data={"file": (io.BytesIO(text_csv.encode()), "text.csv")},
+                content_type="multipart/form-data")
+tprev = r.get_json()
+check("excel text preview", r.status_code == 200
+      and tprev["error_rows"] == 0
+      and tprev["groups"][0]["rows"][1]["value_text"] == "Positive"
+      and tprev["groups"][0]["rows"][1]["flag"] == "H", str(tprev)[:400])
+r = client.post("/api/reports/excel-import", json={
+    "filename": "text.csv", "groups": tprev["groups"]})
+check("excel text import", r.get_json()["reports_created"] == 1
+      and r.get_json()["values_saved"] == 2, str(r.get_json()))
+
+# OCR learning: rename original label -> canonical + custom parameter
+r = client.post("/api/reports", json={
+    "member_id": father, "report_date": "2026-12-22", "lab_name": "Lab Z",
+    "rows": [
+        {"display_name": "Creatinine", "original_label": "S. Creatinine Level",
+         "value": 1.02, "unit": "mg/dL", "ref_low": 0.6, "ref_high": 1.3},
+        {"display_name": "Zinc Level", "original_label": "Serum Zinc",
+         "value": 88, "unit": "ug/dL", "ref_low": 70, "ref_high": 120},
+    ]})
+check("learning save report", r.status_code == 201, r.get_data(as_text=True)[:300])
+learned = client.get("/api/learned-tests").get_json()
+check("alias learned", any(a["alias_text"] == "S. Creatinine Level"
+      and a["parameter_key"] == "creatinine" for a in learned["aliases"]),
+      str(learned)[:400])
+check("custom parameter learned", any(
+    c["key"] == "zinc_level" for c in learned["custom_parameters"]))
+conn = fhc.connect()
+try:
+    reparsed = {x["parameter"]: x for x in fhc.parse_report_text(
+        "S. Creatinine Level 1.10 mg/dL 0.6 - 1.3\n"
+        "Serum Zinc 95 ug/dL 70 - 120", conn)}
+finally:
+    conn.close()
+check("next parse uses learned alias",
+      reparsed["creatinine"]["value"] == 1.10)
+check("next parse uses custom parameter",
+      reparsed["zinc_level"]["value"] == 95)
+lab_params_api = client.get("/api/lab-parameters").get_json()["parameters"]
+check("custom in lab-parameters API", any(
+    x["key"] == "zinc_level" and x["custom"] for x in lab_params_api))
+check("learned alias in API aliases", any(
+    "S. Creatinine Level" in (x["aliases"] or [])
+    for x in lab_params_api if x["key"] == "creatinine"))
+alias_id = [a for a in learned["aliases"]
+            if a["alias_text"] == "Serum Zinc"][0]["id"]
+r = client.delete(f"/api/learned-tests/alias/{alias_id}")
+check("admin deletes alias", r.status_code == 200)
+
+# ---- top-5: prescription -> medicines ----
+import fitz as _fitz
+_rx_doc = _fitz.open()
+_rx_page = _rx_doc.new_page()
+_rx_page.insert_text((72, 72), "\n".join([
+    "City Clinic",
+    "Dr. Sharma",
+    "Date: 21/12/2026",
+    "Tab Glycomet 500 mg 1-0-1 after food x 30 days",
+    "Tab Telma 40 mg BD before food",
+    "Tab Dolo 650 mg TDS",
+    "Tab UnknownDrugXYZ 10 mg OD",
+    "Review after 1 month",
+]))
+rx_bytes = _rx_doc.tobytes()
+r = client.post(f"/api/members/{father}/prescription/extract",
+                data={"file": (io.BytesIO(rx_bytes), "rx.pdf")},
+                content_type="multipart/form-data")
+rx = r.get_json()
+check("prescription extract", r.status_code == 200, str(rx)[:400])
+rx_by_name = {m["name"]: m for m in rx["medicines"]}
+check("prescription matched 3 medicines", len(rx["medicines"]) >= 3,
+      str(rx["medicines"])[:500])
+check("prescription 1-0-1 timing",
+      rx_by_name["Glycomet"]["timings"] == ["morning", "night"]
+      and rx_by_name["Glycomet"]["food"] == "after"
+      and rx_by_name["Glycomet"]["stock"] == 60,
+      str(rx_by_name.get("Glycomet")))
+check("prescription BD timing",
+      rx_by_name["Telma"]["timings"] == ["morning", "night"]
+      and rx_by_name["Telma"]["food"] == "before")
+check("prescription unmatched line kept",
+      any("UnknownDrugXYZ" in line for line in rx["unmatched_lines"]),
+      str(rx["unmatched_lines"]))
+check("prescription duplicate warning present",
+      any(m["warnings"] for m in rx["medicines"]))
+r = client.post(f"/api/members/{father}/prescription/save", json={
+    "temp_token": rx["temp_token"], "original_name": "rx.pdf",
+    "medicines": rx["medicines"], "create_visit": True,
+    "visit": {"visit_date": "2026-12-21", "doctor": rx["doctor"],
+              "problem": "Diabetes review"}})
+check("prescription save medicines + visit", r.status_code == 201
+      and r.get_json()["medicines_created"] >= 3
+      and r.get_json()["visit_id"] and r.get_json()["document_id"],
+      r.get_data(as_text=True)[:400])
+check("prescription save warnings returned",
+      bool(r.get_json()["warnings"]))
+
+# ---- top-5: global search (admin) ----
+search = client.get("/api/search?q=creatinine").get_json()["groups"]
+check("search finds lab", bool(search.get("lab")), str(search)[:300])
+search = client.get("/api/search?q=Telma").get_json()["groups"]
+check("search finds medicine + catalog",
+      bool(search.get("medicines")) and bool(search.get("catalog")))
+search = client.get("/api/search?q=Sharma").get_json()["groups"]
+check("search finds visit", bool(search.get("visits")), str(search)[:300])
+search = client.get("/api/search?q=Positive").get_json()["groups"]
+check("search finds text result", bool(search.get("lab")))
+
+# ---- top-5: backup list / restore round-trip ----
+r = client.post("/api/backups", json={})
+check("manual backup create", r.status_code == 201
+      and r.get_json()["backup"]["kind"] == "manual", str(r.get_json()))
+backup_name = r.get_json()["backup"]["name"]
+blist = client.get("/api/backups").get_json()
+check("backup list + settings", any(b["name"] == backup_name
+      for b in blist["backups"]) and blist["settings"]["time"] == "02:00")
+r = client.get(f"/api/backups/{backup_name}/download")
+check("backup download", r.status_code == 200 and r.data[:2] == b"PK")
+r = client.put("/api/backups/settings",
+               json={"enabled": True, "time": "03:30"})
+check("backup settings save", r.status_code == 200
+      and r.get_json()["time"] == "03:30")
+check("backup bad time rejected", client.put(
+    "/api/backups/settings", json={"time": "25:99"}).status_code == 400)
+# change data, then restore should bring back pre-change state
+r = client.post("/api/members", json={"name": "TempRestoreCheck"})
+temp_member = r.get_json().get("id") or r.get_json()["member"]["id"]
+check("restore needs confirm", client.post(
+    f"/api/backups/{backup_name}/restore",
+    json={"confirm": "yes"}).status_code == 400)
+r = client.post(f"/api/backups/{backup_name}/restore",
+                json={"confirm": "RESTORE"})
+check("restore round-trip", r.status_code == 200
+      and r.get_json()["pre_restore_backup"], r.get_data(as_text=True)[:300])
+# session cleared by restore -> login again as admin
+check("restore forces relogin",
+      client.get("/api/dashboard").status_code == 401)
+r = client.post("/api/login", json={"username": "admin",
+                                    "password": "adminpass1"})
+check("login after restore", r.status_code == 200)
+dash = client.get("/api/dashboard").get_json()
+check("restore removed temp member",
+      all(m["id"] != temp_member for m in dash["members"]))
+blist = client.get("/api/backups").get_json()
+check("pre-restore safety backup exists", any(
+    b["kind"] == "pre-restore" for b in blist["backups"]))
+check("backup traversal blocked", client.get(
+    "/api/backups/..%2Ffamily_health.db/download").status_code in (400, 404))
+
+
 # ---- backup admin ----
 r = client.get("/api/backup")
 check("backup zip", r.status_code == 200 and r.data[:2] == b"PK")
@@ -534,6 +743,33 @@ r = client.post("/api/reports/excel-import", json={
     "filename": "mix.csv", "groups": mix["groups"]})
 check("member import own only", r.get_json()["reports_created"] == 1
       and r.get_json()["skipped_rows"] == 1, str(r.get_json()))
+
+
+# top-5 member-scope checks
+check("member cannot list backups",
+      client.get("/api/backups").status_code == 403)
+check("member cannot restore backup", client.post(
+    "/api/backups/fhc-backup-manual-20261221-020000.zip/restore",
+    json={"confirm": "RESTORE"}).status_code == 403)
+learned_m = client.get("/api/learned-tests").get_json()
+if learned_m["aliases"]:
+    check("member cannot delete alias", client.delete(
+        "/api/learned-tests/alias/%s" % learned_m["aliases"][0]["id"]
+    ).status_code == 403)
+search_m = client.get("/api/search?q=Mother").get_json()["groups"]
+check("member search scoped (no Mother)",
+      not any("Mother" in (i.get("title") or "")
+              or "Mother" in (i.get("subtitle") or "")
+              for items in search_m.values() for i in items),
+      str(search_m)[:400])
+search_m = client.get("/api/search?q=TSH").get_json()["groups"]
+check("member search no other member lab",
+      all(i.get("member_id") in (None, father)
+          for i in search_m.get("lab", [])), str(search_m)[:400])
+check("member cannot prescription for other", client.post(
+    f"/api/members/{mother}/prescription/extract",
+    data={"file": (io.BytesIO(b"x"), "rx.pdf")},
+    content_type="multipart/form-data").status_code == 403)
 
 check("unauth blocked after logout", True)
 client.post("/api/logout")
