@@ -38,6 +38,12 @@ Platelet Count 2,45,000 /cumm 150000 - 410000
 TSH 6.4 uIU/mL 0.4 - 4.2
 Vitamin D 18 ng/mL 30 - 100
 SGPT 48 U/L 0 - 40
+Mixed 4.8 % 3 - 15
+RDW-SD 49.7 fL 35 - 56
+RDW-CV 14.6 % 11 - 16
+MPV 12.1 fL 6 - 13
+PDW 14.1 fL 9 - 17
+PCT 0.231 0.108 - 0.282
 """
 
 # ---- parser unit ----
@@ -49,6 +55,13 @@ check("parser cholesterol", rows["cholesterol_total"]["value"] == 238)
 check("parser HDL not total", rows["hdl"]["value"] == 42)
 check("parser TSH high", rows["tsh"]["value"] == 6.4 and rows["tsh"]["flag"] == "H")
 check("parser count>=10", len(rows) >= 10, str(list(rows)))
+check("parser Mixed differential", rows["mixed_differential"]["value"] == 4.8)
+check("parser RDW-SD not RDW", rows["rdw_sd"]["value"] == 49.7
+      and rows["rdw"]["value"] == 14.6)
+check("parser MPV/PDW/PCT", rows["mpv"]["value"] == 12.1
+      and rows["pdw"]["value"] == 14.1
+      and rows["pct_plateletcrit"]["value"] == 0.231
+      and rows["pct_plateletcrit"]["ref_high"] == 0.282)
 
 client = fhc.app.test_client()
 
