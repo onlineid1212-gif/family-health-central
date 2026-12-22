@@ -160,6 +160,7 @@ td.test-name{overflow-wrap:anywhere;min-width:120px}
 .timeline{border-left:3px solid var(--teal-soft);margin-left:.5rem;padding-left:1.1rem}
 .tl-item{position:relative;padding:.45rem 0}
 .tl-item:before{content:"";position:absolute;left:-1.42rem;top:.85rem;width:11px;height:11px;border-radius:50%;background:var(--teal);border:2px solid var(--card)}
+.row-actions{display:inline-flex;gap:.35rem;flex:none;flex-wrap:wrap;align-items:center}
 .dose-done{opacity:.55} .dose-done .dose-name{text-decoration:line-through}
 .elder-home .btn{min-height:76px;font-size:1.15rem;border-radius:18px}
 .kv{display:flex;justify-content:space-between;gap:1rem;padding:.45rem 0;border-bottom:1px solid var(--line)}
@@ -269,7 +270,7 @@ function confirmDlg(title,body,okLabel){
       <p>${esc(body)}</p>
       <div class="row" style="margin-top:1rem">
         <button class="btn plain grow" id="cf-no">Cancel</button>
-        <button class="btn danger grow" id="cf-yes">${esc(okLabel||"Delete")}</button>
+        <button class="btn danger grow" id="cf-yes">${esc(okLabel||"Remove")}</button>
       </div>`);
     $("#cf-no").onclick=()=>{closeModal();resolve(false);};
     $("#cf-yes").onclick=()=>{closeModal();resolve(true);};
@@ -287,6 +288,38 @@ function loadingHTML(msg){return `<div class="card"><div class="spinner"></div><
 function emptyHTML(ico,title,sub){return `<div class="empty"><span class="ico">${ico}</span><div class="b">${esc(title)}</div>${sub?`<div class="small">${esc(sub)}</div>`:""}</div>`;}
 function formData(form){const o={};new FormData(form).forEach((v,k)=>{o[k]=typeof v==="string"?v.trim():v;});return o;}
 function cleanEmpty(o){Object.keys(o).forEach(k=>{if(o[k]==="")o[k]=null;});return o;}
+/* Registry of rendered rows so edit modals / confirm dialogs can name the record */
+const rowReg={};
+function regRow(kind,row){if(row&&row.id!=null)rowReg[kind+":"+row.id]=row;return row;}
+function getRow(kind,id){return rowReg[kind+":"+id];}
+function editBtn(act,id,extra,label){
+  label=label||"Edit";
+  return `<button class="btn ghost sm" data-act="${act}" data-id="${esc(id)}" ${extra||""} title="${esc(label)}" aria-label="${esc(label)}">✏️ Edit</button>`;
+}
+function removeBtn(act,id,extra,label){
+  label=label||"Remove";
+  return `<button class="btn plain sm" data-act="${act}" data-id="${esc(id)}" ${extra||""} title="${esc(label)}" aria-label="${esc(label)}">🗑 Remove</button>`;
+}
+function editRemoveBtns(editAct,delAct,id,extra,name){
+  const what=name?(" "+name):"";
+  return `<span class="row-actions">${editBtn(editAct,id,extra,"Edit"+what)}${removeBtn(delAct,id,extra,"Remove"+what)}</span>`;
+}
+function dtInput(v){return v?String(v).replace(" ","T").slice(0,16):nowLocalInput();}
+function detailsObj(v){
+  let d=v&&v.details;
+  if(typeof d==="string"){try{d=JSON.parse(d);}catch(e){d=null;}}
+  return (d&&typeof d==="object")?d:{};
+}
+function loginInfo(m){
+  const has=m&&m.has_login!=null?!!m.has_login:!!(m&&m.username);
+  if(!has) return {has:false,label:"No login",cls:"grey"};
+  if(m.login_active===false) return {has:true,label:"Disabled",cls:"red"};
+  return {has:true,label:"Active",cls:"green"};
+}
+function loginChip(m){
+  const i=loginInfo(m);
+  return `<span class="chip ${i.cls}">Login: ${i.label}${m&&m.username?" · "+esc(m.username):""}</span>`;
+}
 
 /* ============================== State ============================== */
 const state={
@@ -476,6 +509,7 @@ function memberCardHTML(m){
       <div><div class="small">Weight</div><div class="big-num">${m.latest_weight!=null?num(m.latest_weight):"—"}<span class="small"> kg</span></div>
         <div class="small">${m.medicine_count||0} medicine${m.medicine_count===1?"":"s"} · Report ${m.last_report_date?esc(fmtDate(m.last_report_date)):"—"}</div></div>
     </div>
+    ${isAdmin()?`<div class="row" style="margin-top:.6rem">${loginChip(m)}<span class="grow"></span>${editRemoveBtns("edit-member","del-member",m.id,"",m.name)}</div>`:""}
   </div>`;
 }
 function petCardHTML(p){
@@ -486,6 +520,10 @@ function petCardHTML(p){
       <div class="grow"><div class="b" style="font-size:1.08rem">${esc(p.name)}</div>
       <div class="small">${[p.breed,ageFromDob(p.dob),p.weight!=null?num(p.weight)+" kg":null].filter(Boolean).map(esc).join(" · ")||"Pet"}</div></div>
       ${due?`<span class="chip ${due.overdue?"red":"amber"}">${esc(due.title)} · ${esc(fmtDate(due.date))}${due.overdue?" overdue":""}</span>`:`<span class="chip green">All up to date</span>`}
+    </div>
+    <div class="row" style="margin-top:.6rem"><span class="grow"></span>
+      ${editBtn("edit-pet",p.id,"","Edit "+p.name)}
+      ${isAdmin()?removeBtn("del-pet",p.id,"","Remove "+p.name):""}
     </div></div>`;
 }
 async function renderHome(main){
@@ -635,14 +673,19 @@ async function fillLatestAbnormal(memberId,data){
       :`<p style="color:var(--green)" class="b">✓ All values in normal range</p>`);
   }catch(e){el.innerHTML=`<p class="muted">Could not load latest report.</p>`;}
 }
-function testDueHTML(td,manage){
-  const overdue=td.due_date&&td.due_date<todayStr()&&!td.done;
+function testDueHTML(td,manage,memberId){
+  regRow("testdue",td);
+  const name=td.title||td.test_name||td.name||"Test";
+  const due=td.due_date||td.next_due;
+  const overdue=due&&due<todayStr()&&!td.done;
   return `<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
-    <div class="grow"><span class="b">${esc(td.title||td.test_name||td.name||"Test")}</span>
-    <div class="small">Due ${esc(fmtDate(td.due_date))}${td.note?" · "+esc(td.note):""}</div></div>
+    <div class="grow"><span class="b">${esc(name)}</span>
+    <div class="small">Due ${esc(fmtDate(due))}${td.interval_months?" · every "+td.interval_months+" month"+(td.interval_months===1?"":"s"):""}${td.last_done?" · last done "+esc(fmtDate(td.last_done)):""}${td.note?" · "+esc(td.note):""}</div></div>
     ${td.done?`<span class="chip green">Done</span>`:overdue?`<span class="chip red">Overdue</span>`:`<span class="chip amber">Due</span>`}
-    ${manage&&!td.done?`<button class="btn ghost sm" data-act="testdue-done" data-id="${esc(td.id)}">✓ Done</button>
-      <button class="btn plain sm" data-act="testdue-del" data-id="${esc(td.id)}" aria-label="Delete">🗑</button>`:""}
+    ${manage?`<span class="row-actions">
+      ${!td.done?`<button class="btn ghost sm" data-act="testdue-done" data-id="${esc(td.id)}" title="Mark ${esc(name)} done">✓ Done</button>`:""}
+      ${editRemoveBtns("testdue-edit","testdue-del",td.id,memberId?`data-mid="${esc(memberId)}"`:"",name)}
+    </span>`:""}
   </div>`;
 }
 function memberOverviewHTML(m,data){
@@ -660,7 +703,8 @@ function memberOverviewHTML(m,data){
     <div class="kv"><span class="muted">Conditions</span><span class="b">${esc(m.conditions||"None recorded")}</span></div>
     <div class="kv"><span class="muted">Allergies</span><span class="b" style="${m.allergies?"color:var(--red)":""}">${esc(m.allergies||"None recorded")}</span></div>
     <div class="kv"><span class="muted">Emergency contact</span><span class="b">${esc(m.emergency_contact||"—")}</span></div>
-    ${isAdmin()?`<button class="btn plain sm" style="margin-top:.6rem" data-act="edit-member" data-id="${esc(m.id)}">✏️ Edit profile</button>`:""}
+    <div class="kv"><span class="muted">Login</span><span>${loginChip(m)}</span></div>
+    ${isAdmin()?`<div class="row" style="margin-top:.6rem">${editBtn("edit-member",m.id,"","Edit profile of "+m.name)}${removeBtn("del-member",m.id,"","Remove "+m.name)}</div>`:""}
   </div>
   <div class="card"><div class="row between"><h3 style="margin:0">Latest vitals</h3>
     <button class="btn ghost sm" data-act="member-tab" data-tab="vitals">Add / view</button></div>
@@ -674,25 +718,30 @@ function memberOverviewHTML(m,data){
     ${latestAbnormalHTML(data)}</div>
   <div class="card"><div class="row between"><h3 style="margin:0">Current medicines (${active.length})</h3>
     <button class="btn ghost sm" data-act="member-tab" data-tab="medicines">Manage</button></div>
-    ${active.length?active.map(x=>`<div class="kv"><span><b>${esc(x.name)}</b> ${esc(x.strength||"")} <span class="small">${esc(x.generic||"")}</span></span>
-      <span>${(x.timings||[]).map(t=>`<span class="chip">${esc(t)}</span>`).join("")}</span></div>`).join("")
+    ${active.length?active.map(x=>{regRow("medicine",x);return `<div class="kv"><span><b>${esc(x.name)}</b> ${esc(x.strength||"")} <span class="small">${esc(x.generic||"")}</span>
+      <span>${(x.timings||[]).map(t=>`<span class="chip">${esc(t)}</span>`).join("")}</span></span>
+      ${editRemoveBtns("edit-medicine","del-medicine",x.id,`data-mid="${esc(m.id)}"`,x.name)}</div>`;}).join("")
       :`<p class="muted">No current medicines.</p>`}</div>
   <div class="card"><div class="row between"><h3 style="margin:0">Tests due</h3>
     <button class="btn ghost sm" data-act="add-testdue" data-id="${esc(m.id)}">＋ Add</button></div>
-    ${dues.length?dues.map(td=>testDueHTML(td,true)).join(""):`<p class="muted">No tests due. Add repeat tests like HbA1c every 3 months.</p>`}
-    ${data.testDues.filter(x=>x.done).length?`<div class="small" style="margin-top:.5rem">Completed: ${data.testDues.filter(x=>x.done).map(x=>esc(x.title||x.test_name||"Test")).join(", ")}</div>`:""}
+    ${dues.length?dues.map(td=>testDueHTML(td,true,m.id)).join(""):`<p class="muted">No tests due. Add repeat tests like HbA1c every 3 months.</p>`}
+    ${data.testDues.filter(x=>x.done).length?`<div class="small b" style="margin-top:.6rem">Completed</div>${data.testDues.filter(x=>x.done).map(td=>testDueHTML(td,true,m.id)).join("")}`:""}
   </div>`;
   setTimeout(()=>fillLatestAbnormal(m.id,data),0);
   return html;
 }
 function memberMoreHTML(m){
+  const li=loginInfo(m);
   return `<div class="card"><h3 style="margin-top:0">Member settings</h3>
+    <div class="kv"><span class="muted">Login</span><span>${loginChip(m)}</span></div>
     <div class="kv"><span class="muted">Login username</span><span class="b">${esc(m.username||"Not set")}</span></div>
     <div class="kv"><span class="muted">Telegram reminders</span><span class="b">${m.telegram_connected?`<span class="chip green">Connected ✓</span>`:`<span class="chip grey">Not connected</span>`}</span></div>
     ${isAdmin()?`<div class="row" style="margin-top:.8rem">
-      <button class="btn ghost" data-act="edit-member" data-id="${esc(m.id)}">✏️ Edit profile</button>
-      <button class="btn ghost" data-act="member-login" data-id="${esc(m.id)}">🔑 Set login</button>
-      <button class="btn ghost" data-act="telegram-for" data-id="${esc(m.id)}">✈️ Telegram connect</button>
+      ${editBtn("edit-member",m.id,"","Edit profile of "+m.name)}
+      ${removeBtn("del-member",m.id,"","Remove "+m.name)}
+      <button class="btn ghost sm" data-act="member-login" data-id="${esc(m.id)}" title="${li.has?(li.label==="Disabled"?"Reactivate login":"Reset login password"):"Set login"}">🔑 ${li.has?(li.label==="Disabled"?"Reactivate login":"Reset login"):"Set login"}</button>
+      ${li.has?`<button class="btn plain sm" data-act="member-login-del" data-id="${esc(m.id)}" title="Remove login for ${esc(m.name)} (records stay)">🗑 Remove login</button>`:""}
+      <button class="btn ghost sm" data-act="telegram-for" data-id="${esc(m.id)}">✈️ Telegram connect</button>
     </div>`:`<p class="small">Ask the admin to change login or Telegram settings.</p>`}
   </div>
   <div class="card"><h3 style="margin-top:0">Print / share with doctor</h3>
@@ -806,17 +855,16 @@ function renderReportsTab(body,m,data){
       <button class="btn plain" data-act="excel-template" title="Download Excel template">⬇ Template</button>
     </span></div>
     <p class="small">Upload a PDF or photo of the report — values are read automatically and you review them before saving. Or bulk-import old reports from Excel/CSV using the template.</p>
-    ${reps.length?reps.map(r=>`<div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
+    ${reps.length?reps.map(r=>{regRow("report",r);return `<div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
       <label style="margin:0;display:flex;gap:.4rem;align-items:center" title="Select for compare">
         <input type="checkbox" class="cmp-check" value="${esc(r.id)}" style="width:auto" ${state.compareSel.includes(String(r.id))?"checked":""}></label>
       <div class="grow tap" data-act="report-detail" data-id="${esc(r.id)}" style="cursor:pointer">
         <span class="b">${esc(fmtDate(r.report_date))}</span> ${r.lab_name?"· "+esc(r.lab_name):""}
         <div class="small">${r.value_count||0} values · ${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}${r.edited_at?" · Edited "+esc(fmtDate(r.edited_at)):""}</div></div>
       ${r.abnormal_count>0?`<span class="chip red">${r.abnormal_count} abnormal</span>`:`<span class="chip green">Normal</span>`}
-      <button class="btn plain sm" data-act="report-edit" data-id="${esc(r.id)}" title="Edit report" aria-label="Edit report">✏️</button>
-      ${r.has_file?`<button class="btn plain sm" data-act="report-file" data-id="${esc(r.id)}" title="Open original">📄</button>`:""}
-      <button class="btn plain sm" data-act="report-del" data-id="${esc(r.id)}" data-mid="${esc(m.id)}" aria-label="Delete report">🗑</button>
-    </div>`).join("")+
+      ${r.has_file?`<button class="btn plain sm" data-act="report-file" data-id="${esc(r.id)}" title="Open original file">📄</button>`:""}
+      ${editRemoveBtns("report-edit","report-del",r.id,`data-mid="${esc(m.id)}"`,"report "+fmtDate(r.report_date))}
+    </div>`;}).join("")+
     `<div class="row" style="margin-top:.8rem"><button class="btn ghost" id="cmp-btn">⇄ Compare selected 2 reports</button>
      <span class="small">Tick any two reports above.</span></div>`
     :emptyHTML("🧪","No reports yet","Upload a PDF or take a photo of a lab report.")}
@@ -1134,7 +1182,7 @@ function renderReviewModal(){
 async function reportDetailModal(id){
   openModal(modalHead("Report")+loadingHTML(),true);
   try{
-    const r=await api(`/api/reports/${id}`);
+    const r=await api(`/api/reports/${id}`);regRow("report",r);
     const vals=r.values||[];
     openModal(modalHead("Report · "+fmtDate(r.report_date))+`
       <div class="small">${r.lab_name?esc(r.lab_name)+" · ":""}${esc(r.source_type||"")}${r.original_name?" · "+esc(r.original_name):""}${r.edited_at?" · Edited "+esc(fmtDate(r.edited_at)):""}</div>
@@ -1149,8 +1197,9 @@ async function reportDetailModal(id){
       </div>
       ${vals.some(v=>v.flag)?`<p class="small">Red rows are outside the lab's normal range. This app does not diagnose — please discuss with your doctor.</p>`:`<p class="b" style="color:var(--green)">✓ All values in normal range</p>`}
       <div class="row" style="margin-top:.8rem;flex-wrap:wrap">
-        <button class="btn" data-act="report-edit" data-id="${esc(r.id)}">✏️ Edit report</button>
+        <button class="btn" data-act="report-edit" data-id="${esc(r.id)}" title="Edit report ${esc(fmtDate(r.report_date))}">✏️ Edit</button>
         ${r.has_file?`<button class="btn ghost" data-act="report-file" data-id="${esc(r.id)}">📄 Open original file</button>`:""}
+        ${removeBtn("report-del",r.id,`data-mid="${esc(r.member_id)}"`,"Remove report "+fmtDate(r.report_date))}
         <button class="btn plain grow" data-act="close-modal">Close</button>
       </div>`,true);
   }catch(e){toast(e.message,true);closeModal();}
@@ -1363,52 +1412,68 @@ function renderVitalsTab(body,m,data){
   ${sgPts.length?`<div class="card"><h3 style="margin-top:0">Blood sugar (mg/dL)</h3>
     ${lineChart(sgPts,{refLow:70,refHigh:180,unit:"mg/dL"})}</div>`:""}
   <div class="card"><h3 style="margin-top:0">History</h3>
-    ${list.length?list.slice(0,60).map(v=>`<div class="row between" style="padding:.55rem 0;border-bottom:1px solid var(--line)">
+    ${list.length?list.slice(0,60).map(v=>{regRow("vital",v);return `<div class="row between" style="padding:.55rem 0;border-bottom:1px solid var(--line)">
       <div class="grow"><span class="b">${esc(vitalLabel(v))}</span>
       <div class="small">${esc(fmtDateTime(v.recorded_at))}${v.note?" · "+esc(v.note):""}</div></div>
-      <button class="btn plain sm" data-act="vital-del" data-id="${esc(v.id)}" data-mid="${esc(m.id)}" aria-label="Delete reading">🗑</button>
-    </div>`).join(""):emptyHTML("❤️","No readings yet","Add BP or sugar using the buttons above.")}
+      ${editRemoveBtns("vital-edit","vital-del",v.id,`data-mid="${esc(m.id)}"`,vitalLabel(v))}
+    </div>`;}).join(""):emptyHTML("❤️","No readings yet","Add BP or sugar using the buttons above.")}
   </div>`;
 }
-function addVitalModal(memberId,type){
-  const m=memberById(memberId);
-  const show=t=>type==="all"||type===t;
-  openModal(modalHead("Add reading"+(m?" — "+m.name:""))+`
+function vitalModal(memberId,type,existing){
+  const m=memberById(memberId), v=existing||{};
+  const effType=existing?(v.type||type||"all"):type;
+  const show=t=>effType==="all"||effType==="combined"||effType===t||
+    (t==="bp"&&(v.bp_sys!=null||v.bp_dia!=null||v.pulse!=null))||
+    (t==="sugar"&&v.sugar!=null)||(t==="weight"&&v.weight!=null)||
+    (t==="spo2"&&v.spo2!=null)||(t==="temp"&&v.temp!=null);
+  const val=x=>x==null?"":esc(x);
+  const sugarOpts=[["fasting","Fasting (empty stomach)"],["pp","After food (PP)"],
+    ["random","Random"],["before_meal","Before meal"],["bedtime","Bedtime"]];
+  openModal(modalHead((existing?"Edit reading":"Add reading")+(m?" — "+m.name:""))+`
   <form id="vital-form">
     ${show("bp")?`<div class="grid3">
-      <div><label>BP top (sys)</label><input name="bp_sys" type="number" inputmode="numeric" min="50" max="300" placeholder="120"></div>
-      <div><label>BP bottom (dia)</label><input name="bp_dia" type="number" inputmode="numeric" min="30" max="200" placeholder="80"></div>
-      <div><label>Pulse</label><input name="pulse" type="number" inputmode="numeric" min="30" max="220" placeholder="72"></div></div>`:""}
+      <div><label>BP top (sys)</label><input name="bp_sys" type="number" inputmode="numeric" min="50" max="300" placeholder="120" value="${val(v.bp_sys)}"></div>
+      <div><label>BP bottom (dia)</label><input name="bp_dia" type="number" inputmode="numeric" min="30" max="200" placeholder="80" value="${val(v.bp_dia)}"></div>
+      <div><label>Pulse</label><input name="pulse" type="number" inputmode="numeric" min="30" max="220" placeholder="72" value="${val(v.pulse)}"></div></div>`:""}
     ${show("sugar")?`<div class="grid2">
-      <div><label>Sugar (mg/dL)</label><input name="sugar" type="number" inputmode="decimal" min="20" max="800" placeholder="110"></div>
+      <div><label>Sugar (mg/dL)</label><input name="sugar" type="number" inputmode="decimal" min="20" max="800" placeholder="110" value="${val(v.sugar)}"></div>
       <div><label>When</label><select name="sugar_type">
-        <option value="fasting">Fasting (empty stomach)</option><option value="pp">After food (PP)</option>
-        <option value="random">Random</option><option value="before_meal">Before meal</option><option value="bedtime">Bedtime</option>
+        ${sugarOpts.map(([k,l])=>`<option value="${k}" ${v.sugar_type===k?"selected":""}>${l}</option>`).join("")}
       </select></div></div>`:""}
-    ${show("weight")?`<label>Weight (kg)</label><input name="weight" type="number" step="0.1" inputmode="decimal" min="1" max="400" placeholder="70.5">`:""}
-    ${show("spo2")?`<label>SpO₂ (%)</label><input name="spo2" type="number" inputmode="numeric" min="50" max="100" placeholder="98">`:""}
-    ${show("temp")?`<label>Temperature (°F)</label><input name="temp" type="number" step="0.1" inputmode="decimal" min="90" max="110" placeholder="98.6">`:""}
-    <label>Date &amp; time</label><input name="recorded_at" type="datetime-local" value="${nowLocalInput()}">
-    <label>Note (optional)</label><input name="note" placeholder="e.g. after walk, feeling dizzy">
+    ${show("weight")?`<label>Weight (kg)</label><input name="weight" type="number" step="0.1" inputmode="decimal" min="1" max="400" placeholder="70.5" value="${val(v.weight)}">`:""}
+    ${show("spo2")?`<label>SpO₂ (%)</label><input name="spo2" type="number" inputmode="numeric" min="50" max="100" placeholder="98" value="${val(v.spo2)}">`:""}
+    ${show("temp")?`<label>Temperature (°F)</label><input name="temp" type="number" step="0.1" inputmode="decimal" min="90" max="110" placeholder="98.6" value="${val(v.temp)}">`:""}
+    <label>Date &amp; time</label><input name="recorded_at" type="datetime-local" value="${existing?dtInput(v.recorded_at):nowLocalInput()}">
+    <label>Note (optional)</label><input name="note" placeholder="e.g. after walk, feeling dizzy" value="${val(v.note)}">
     <div style="height:.9rem"></div>
-    <button class="btn block" type="submit">Save reading</button>
+    <button class="btn block" type="submit">${existing?"Save changes":"Save reading"}</button>
   </form>`);
   $("#vital-form").onsubmit=async e=>{
-    e.preventDefault();const d=cleanEmpty(formData(e.target));
-    ["bp_sys","bp_dia","pulse","sugar","weight","spo2","temp"].forEach(k=>{if(d[k]!=null)d[k]=Number(d[k]);});
-    d.type=type==="all"?"combined":type;
+    e.preventDefault();const raw=formData(e.target);
+    const d={type:effType==="all"?"combined":effType,
+      bp_sys:null,bp_dia:null,pulse:null,sugar:null,sugar_type:null,
+      weight:null,spo2:null,temp:null,note:raw.note||null,
+      recorded_at:raw.recorded_at||null};
+    ["bp_sys","bp_dia","pulse","sugar","weight","spo2","temp"].forEach(k=>{
+      if(raw[k]!=null&&raw[k]!=="")d[k]=Number(raw[k]);});
+    if(raw.sugar_type&&d.sugar!=null)d.sugar_type=raw.sugar_type;
+    else if(existing&&v.sugar_type&&d.sugar!=null)d.sugar_type=v.sugar_type;
     if(!["bp_sys","sugar","weight","spo2","temp"].some(k=>d[k]!=null)) return toast("Enter at least one reading",true);
     await guard(async()=>{
-      await api(`/api/members/${memberId}/vitals`,{method:"POST",body:d});
-      toast("Reading saved ✓");invalidate(memberId);await refreshDash();closeModal();
+      if(existing) await api(`/api/vitals/${existing.id}`,{method:"PUT",body:d});
+      else await api(`/api/members/${memberId}/vitals`,{method:"POST",body:d});
+      toast(existing?"Reading updated ✓":"Reading saved ✓");
+      invalidate(memberId);await refreshDash();closeModal();
       state.memberTab="vitals";go("member",{memberId});
     },e.target.querySelector("button"),"Saving…").catch(()=>{});
   };
 }
+function addVitalModal(memberId,type){vitalModal(memberId,type,null);}
 
 /* ============================== Medicines ============================== */
 const TIMINGS=["Morning","Afternoon","Evening","Night"];
 function medicineCardHTML(x,memberId){
+  regRow("medicine",x);
   const low=x.stock!=null&&Number(x.stock)<=7;
   return `<div class="card" style="margin-bottom:.6rem">
     <div class="row between">
@@ -1425,9 +1490,9 @@ function medicineCardHTML(x,memberId){
       <button class="btn plain sm" data-act="stock" data-id="${esc(x.id)}" data-delta="10" data-mid="${esc(memberId)}">+10</button>
       <button class="btn plain sm" data-act="stock" data-id="${esc(x.id)}" data-delta="30" data-mid="${esc(memberId)}">+30</button>
       <span class="grow"></span>
-      <button class="btn ghost sm" data-act="edit-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}">✏️ Edit</button>
-      <button class="btn plain sm" data-act="stop-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}">Stop</button>
-      <button class="btn plain sm" data-act="del-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}" aria-label="Delete">🗑</button>
+      ${editBtn("edit-medicine",x.id,`data-mid="${esc(memberId)}"`,"Edit "+x.name)}
+      <button class="btn plain sm" data-act="stop-medicine" data-id="${esc(x.id)}" data-mid="${esc(memberId)}" title="Stop ${esc(x.name)} (keep history)">Stop</button>
+      ${removeBtn("del-medicine",x.id,`data-mid="${esc(memberId)}"`,"Remove "+x.name)}
     </div>
     <div class="small">${x.start_date?"Started "+esc(fmtDate(x.start_date)):""}</div>
   </div>`;
@@ -1443,12 +1508,12 @@ function renderMedicinesTab(body,m,data){
     <div style="height:.85rem"></div>
     <h3 style="margin-top:0">Current medicines (${active.length})</h3>
     ${active.length?active.map(x=>medicineCardHTML(x,m.id)).join(""):`<div class="card">${emptyHTML("💊","No current medicines","Tap Add Medicine and search by brand name — details fill automatically.")}</div>`}
-    ${past.length?`<h3>Past / stopped</h3><div class="card">${past.map(x=>`
+    ${past.length?`<h3>Past / stopped</h3><div class="card">${past.map(x=>{regRow("medicine",x);return `
       <div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
         <div class="grow"><span class="b">${esc(x.name)}</span> ${esc(x.strength||"")}
         <div class="small">${x.start_date?esc(fmtDate(x.start_date)):""}${x.stop_date?" → stopped "+esc(fmtDate(x.stop_date)):""}</div></div>
-        <button class="btn plain sm" data-act="del-medicine" data-id="${esc(x.id)}" data-mid="${esc(m.id)}" aria-label="Delete">🗑</button>
-      </div>`).join("")}</div>`:""}`;
+        ${editRemoveBtns("edit-medicine","del-medicine",x.id,`data-mid="${esc(m.id)}"`,x.name)}
+      </div>`;}).join("")}</div>`:""}`;
 }
 function medicineFormHTML(prefill={}){
   const timings=prefill.timings||["Morning"];
@@ -1594,6 +1659,7 @@ function editMedicineModal(memberId,med){
 }
 
 /* ============================== Visits / test dues / timeline / documents ============================== */
+function visitName(v){return (v.doctor||"Doctor visit")+" · "+fmtDate(v.visit_date||v.date);}
 function renderVisitsTab(body,m,data){
   const visits=[...data.visits].sort((a,b)=>String(b.visit_date||b.date).localeCompare(String(a.visit_date||a.date)));
   body.innerHTML=`
@@ -1602,95 +1668,127 @@ function renderVisitsTab(body,m,data){
     <button class="btn ghost" data-act="upload-prescription" data-id="${esc(m.id)}">📄 Upload Prescription</button>
   </div>
   <div style="height:.85rem"></div>
-  ${visits.length?visits.map(v=>`<div class="card">
+  ${visits.length?visits.map(v=>{regRow("visit",v);
+    const spec=v.speciality||v.hospital, prob=v.problem||v.reason||v.diagnosis,
+          adv=v.advice||v.prescription||v.notes,
+          cost=v.cost!=null?v.cost:detailsObj(v).cost;
+    return `<div class="card">
     <div class="row between"><div class="grow">
-      <span class="b">${esc(v.doctor||"Doctor visit")}</span>${v.hospital?" · "+esc(v.hospital):""}
-      <div class="small">${esc(fmtDate(v.visit_date||v.date))}${v.reason?" · "+esc(v.reason):""}</div>
-      ${v.diagnosis?`<div><span class="small b">Diagnosis:</span> ${esc(v.diagnosis)}</div>`:""}
-      ${v.prescription?`<div><span class="small b">Prescription:</span> ${esc(v.prescription)}</div>`:""}
-      ${v.notes?`<div class="muted">${esc(v.notes)}</div>`:""}
+      <span class="b">${esc(v.doctor||"Doctor visit")}</span>${spec?" · "+esc(spec):""}
+      <div class="small">${esc(fmtDate(v.visit_date||v.date))}${prob?" · "+esc(prob):""}</div>
+      ${adv?`<div><span class="small b">Advice:</span> ${esc(adv)}</div>`:""}
+      ${cost!=null&&cost!==""?`<div class="small">Cost: ₹${num(cost)}</div>`:""}
       ${v.next_visit?`<span class="chip amber">Next visit ${esc(fmtDate(v.next_visit))}</span>`:""}
     </div>
-    <button class="btn plain sm" data-act="visit-del" data-id="${esc(v.id)}" data-mid="${esc(m.id)}" aria-label="Delete visit">🗑</button></div>
-  </div>`).join(""):`<div class="card">${emptyHTML("🩺","No doctor visits recorded","Add visits to keep diagnosis and prescription history together.")}</div>`}
+    ${editRemoveBtns("visit-edit","visit-del",v.id,`data-mid="${esc(m.id)}"`,visitName(v))}
+    </div>
+  </div>`;}).join(""):`<div class="card">${emptyHTML("🩺","No doctor visits recorded","Add visits to keep diagnosis and prescription history together.")}</div>`}
   <div class="card"><div class="row between"><h3 style="margin:0">Tests due</h3>
     <button class="btn ghost sm" data-act="add-testdue" data-id="${esc(m.id)}">＋ Add test due</button></div>
-    ${data.testDues.length?data.testDues.map(td=>testDueHTML(td,true)).join(""):`<p class="muted">No repeat tests scheduled.</p>`}
+    ${data.testDues.length?data.testDues.map(td=>testDueHTML(td,true,m.id)).join(""):`<p class="muted">No repeat tests scheduled.</p>`}
   </div>`;
 }
-function addVisitModal(memberId){
-  openModal(modalHead("Add doctor visit")+`
+function visitModal(memberId,existing){
+  const v=existing||{};
+  const cost=v.cost!=null?v.cost:detailsObj(v).cost;
+  openModal(modalHead(existing?"Edit doctor visit":"Add doctor visit")+`
   <form id="visit-form">
     <div class="grid2">
-      <div><label>Date</label><input name="visit_date" type="date" value="${todayStr()}" required></div>
-      <div><label>Doctor</label><input name="doctor" placeholder="Dr. Sharma"></div>
+      <div><label>Date</label><input name="visit_date" type="date" value="${esc(String(v.visit_date||v.date||todayStr()).slice(0,10))}" required></div>
+      <div><label>Doctor</label><input name="doctor" placeholder="Dr. Sharma" value="${esc(v.doctor||"")}"></div>
     </div>
     <div class="grid2">
-      <div><label>Hospital / clinic</label><input name="hospital"></div>
-      <div><label>Reason</label><input name="reason" placeholder="Fever, diabetes review…"></div>
+      <div><label>Speciality / hospital</label><input name="speciality" value="${esc(v.speciality||v.hospital||"")}"></div>
+      <div><label>Problem / reason</label><input name="problem" placeholder="Fever, diabetes review…" value="${esc(v.problem||v.reason||v.diagnosis||"")}"></div>
     </div>
-    <label>Diagnosis</label><input name="diagnosis">
-    <label>Prescription / advice</label><textarea name="prescription" rows="3"></textarea>
-    <label>Notes</label><textarea name="notes" rows="2"></textarea>
-    <label>Next visit date</label><input name="next_visit" type="date">
+    <label>Advice / prescription</label><textarea name="advice" rows="3">${esc(v.advice||v.prescription||v.notes||"")}</textarea>
+    <div class="grid2">
+      <div><label>Next visit date</label><input name="next_visit" type="date" value="${esc(String(v.next_visit||"").slice(0,10))}"></div>
+      <div><label>Cost (₹, optional)</label><input name="cost" type="number" step="0.01" inputmode="decimal" min="0" value="${cost==null?"":esc(cost)}"></div>
+    </div>
     <div style="height:.9rem"></div>
-    <button class="btn block" type="submit">Save visit</button>
+    <button class="btn block" type="submit">${existing?"Save changes":"Save visit"}</button>
   </form>`);
   $("#visit-form").onsubmit=async e=>{
-    e.preventDefault();
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    if(d.cost!=null)d.cost=Number(d.cost);
     await guard(async()=>{
-      await api(`/api/members/${memberId}/visits`,{method:"POST",body:cleanEmpty(formData(e.target))});
-      toast("Visit saved ✓");invalidate(memberId);closeModal();
+      if(existing) await api(`/api/visits/${existing.id}`,{method:"PUT",body:d});
+      else await api(`/api/members/${memberId}/visits`,{method:"POST",body:d});
+      toast(existing?"Visit updated ✓":"Visit saved ✓");
+      invalidate(memberId);await refreshDash();closeModal();
       state.memberTab="visits";go("member",{memberId});
     },e.target.querySelector("button"),"Saving…").catch(()=>{});
   };
 }
-function addTestDueModal(memberId){
-  openModal(modalHead("Add test due")+`
+function addVisitModal(memberId){visitModal(memberId,null);}
+function testDueModal(memberId,existing){
+  const td=existing||{};
+  const interval=td.interval_months!=null?Number(td.interval_months):0;
+  const opts=[[0,"One time"],[1,"Every month"],[3,"Every 3 months"],[6,"Every 6 months"],[12,"Every year"]];
+  if(!opts.some(([k])=>k===interval))opts.push([interval,"Every "+interval+" months"]);
+  openModal(modalHead(existing?"Edit test due":"Add test due")+`
   <form id="td-form">
-    <label>Test name</label><input name="title" required placeholder="HbA1c, Lipid profile, Eye check…">
-    <label>Due date</label><input name="due_date" type="date" required value="${todayStr()}">
-    <label>Repeat</label><select name="repeat">
-      <option value="">One time</option><option value="monthly">Every month</option>
-      <option value="3_months">Every 3 months</option><option value="6_months">Every 6 months</option>
-      <option value="yearly">Every year</option></select>
-    <label>Note</label><input name="note" placeholder="Fasting required, etc.">
+    <label>Test name</label><input name="test_name" required placeholder="HbA1c, Lipid profile, Eye check…" value="${esc(td.test_name||td.title||td.name||"")}">
+    <div class="grid2">
+      <div><label>Due date</label><input name="next_due" type="date" required value="${esc(String(td.next_due||td.due_date||todayStr()).slice(0,10))}"></div>
+      <div><label>Repeat</label><select name="interval_months">
+        ${opts.map(([k,l])=>`<option value="${k}" ${interval===k?"selected":""}>${l}</option>`).join("")}
+      </select></div>
+    </div>
+    <label>Last done date (optional)</label><input name="last_done" type="date" value="${esc(String(td.last_done||"").slice(0,10))}">
+    <div class="setting-row"><div><div class="b">Active reminder</div><div class="small">Off = completed / paused, record kept</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="active" ${existing&&td.done?"":"checked"}><span class="track"></span></label></div>
     <div style="height:.9rem"></div>
-    <button class="btn block" type="submit">Save test due</button>
+    <button class="btn block" type="submit">${existing?"Save changes":"Save test due"}</button>
   </form>`);
   $("#td-form").onsubmit=async e=>{
-    e.preventDefault();
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    d.interval_months=Number(d.interval_months)||0;
+    d.active=!!e.target.querySelector("[name=active]").checked;
     await guard(async()=>{
-      await api(`/api/members/${memberId}/test-dues`,{method:"POST",body:cleanEmpty(formData(e.target))});
-      toast("Test due saved ✓");invalidate(memberId);await refreshDash();closeModal();render();
+      if(existing) await api(`/api/test-dues/${existing.id}`,{method:"PUT",body:d});
+      else await api(`/api/members/${memberId}/test-dues`,{method:"POST",body:d});
+      toast(existing?"Test due updated ✓":"Test due saved ✓");
+      invalidate(memberId);await refreshDash();closeModal();render();
     },e.target.querySelector("button"),"Saving…").catch(()=>{});
   };
 }
+function addTestDueModal(memberId){testDueModal(memberId,null);}
 function timelineHTML(m,data){
   const items=[];
-  data.reports.forEach(r=>items.push({date:r.report_date,ico:"🧪",
+  data.reports.forEach(r=>{regRow("report",r);items.push({date:r.report_date,ico:"🧪",
     title:`Lab report${r.lab_name?" · "+r.lab_name:""}`,
-    sub:`${r.value_count||0} values${r.abnormal_count?`, ${r.abnormal_count} abnormal`:", all normal"}`}));
-  data.visits.forEach(v=>items.push({date:v.visit_date||v.date,ico:"🩺",
-    title:`Doctor visit${v.doctor?" · "+v.doctor:""}`,sub:[v.reason,v.diagnosis].filter(Boolean).join(" · ")}));
-  data.medicines.forEach(x=>{
-    if(x.start_date) items.push({date:x.start_date,ico:"💊",title:`Started ${x.name} ${x.strength||""}`,sub:(x.timings||[]).join(", ")});
-    if(x.stop_date) items.push({date:x.stop_date,ico:"⏹️",title:`Stopped ${x.name} ${x.strength||""}`,sub:""});
+    sub:`${r.value_count||0} values${r.abnormal_count?`, ${r.abnormal_count} abnormal`:", all normal"}`,
+    btns:editRemoveBtns("report-edit","report-del",r.id,`data-mid="${esc(m.id)}"`,"report "+fmtDate(r.report_date))});});
+  data.visits.forEach(v=>{regRow("visit",v);items.push({date:v.visit_date||v.date,ico:"🩺",
+    title:`Doctor visit${v.doctor?" · "+v.doctor:""}`,
+    sub:[v.problem||v.reason||v.diagnosis,v.speciality||v.hospital].filter(Boolean).join(" · "),
+    btns:editRemoveBtns("visit-edit","visit-del",v.id,`data-mid="${esc(m.id)}"`,visitName(v))});});
+  data.medicines.forEach(x=>{regRow("medicine",x);
+    if(x.start_date) items.push({date:x.start_date,ico:"💊",title:`Started ${x.name} ${x.strength||""}`,sub:(x.timings||[]).join(", "),
+      btns:editRemoveBtns("edit-medicine","del-medicine",x.id,`data-mid="${esc(m.id)}"`,x.name)});
+    if(x.stop_date) items.push({date:x.stop_date,ico:"⏹️",title:`Stopped ${x.name} ${x.strength||""}`,sub:"",
+      btns:editRemoveBtns("edit-medicine","del-medicine",x.id,`data-mid="${esc(m.id)}"`,x.name)});
   });
   const vitals=[...(data.vitals.vitals||[])].sort((a,b)=>String(a.recorded_at).localeCompare(String(b.recorded_at)));
   vitals.forEach((v,i)=>{
     const prev=vitals[i-1];
     const milestone=i===0||String(v.recorded_at).slice(0,7)!==String(prev.recorded_at).slice(0,7);
-    if(milestone) items.push({date:String(v.recorded_at).slice(0,10),ico:"❤️",title:vitalLabel(v),sub:"Vitals reading"});
+    if(milestone){regRow("vital",v);items.push({date:String(v.recorded_at).slice(0,10),ico:"❤️",title:vitalLabel(v),sub:"Vitals reading",
+      btns:editRemoveBtns("vital-edit","vital-del",v.id,`data-mid="${esc(m.id)}"`,vitalLabel(v))});}
   });
-  data.testDues.filter(t=>t.done).forEach(t=>items.push({date:t.done_date||t.due_date,ico:"✅",
-    title:`Test done: ${t.title||t.test_name||"Test"}`,sub:""}));
+  data.testDues.filter(t=>t.done).forEach(t=>{regRow("testdue",t);items.push({date:t.last_done||t.done_date||t.due_date||t.next_due,ico:"✅",
+    title:`Test done: ${t.title||t.test_name||"Test"}`,sub:"",
+    btns:editRemoveBtns("testdue-edit","testdue-del",t.id,`data-mid="${esc(m.id)}"`,t.title||t.test_name||"test")});});
   items.sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
   return `<div class="card"><h3 style="margin-top:0">Health timeline — ${esc(m.name)}</h3>
     ${items.length?`<div class="timeline">${items.map(it=>`<div class="tl-item">
-      <span class="small b">${esc(fmtDate(it.date))}</span>
-      <div>${it.ico} <span class="b">${esc(it.title)}</span></div>
-      ${it.sub?`<div class="small">${esc(it.sub)}</div>`:""}
+      <div class="row between" style="align-items:flex-start"><div class="grow">
+        <span class="small b">${esc(fmtDate(it.date))}</span>
+        <div>${it.ico} <span class="b">${esc(it.title)}</span></div>
+        ${it.sub?`<div class="small">${esc(it.sub)}</div>`:""}
+      </div>${it.btns||""}</div>
     </div>`).join("")}</div>`
     :emptyHTML("🕐","Nothing yet","Reports, visits, medicines and vitals will appear here in order.")}
   </div>`;
@@ -1705,18 +1803,23 @@ async function renderDocuments(body,owner){
     <p class="small">Prescriptions, discharge summaries, insurance papers, vaccination cards — stored only on your ZimaOS.</p>
     <form id="doc-form">
       <label>Title</label><input name="title" placeholder="e.g. Discharge summary, Eye prescription">
+      <div class="grid2">
+        <div><label>Type</label><input name="doc_type" list="doc-types" placeholder="Prescription, Discharge…">
+          <datalist id="doc-types"><option value="Prescription"></option><option value="Discharge summary"></option><option value="Lab report"></option><option value="Insurance"></option><option value="Vaccination card"></option><option value="Other"></option></datalist></div>
+        <div><label>Document date</label><input name="doc_date" type="date" value="${todayStr()}"></div>
+      </div>
       <label>File (PDF or photo)</label><input name="file" type="file" accept=".pdf,image/*" required>
       <div style="height:.8rem"></div>
       <button class="btn block" type="submit">Upload document</button>
     </form>
   </div>
   <div class="card">
-    ${(docs||[]).length?docs.map(d=>`<div class="row between" style="padding:.6rem 0;border-bottom:1px solid var(--line)">
+    ${(docs||[]).length?docs.map(d=>{regRow("document",d);return `<div class="row between" style="padding:.6rem 0;border-bottom:1px solid var(--line)">
       <div class="grow"><span class="b">📄 ${esc(d.title||d.original_name||"Document")}</span>
-      <div class="small">${esc(fmtDate(d.created_at||d.uploaded_at||d.date))}${d.original_name&&d.title?" · "+esc(d.original_name):""}</div></div>
-      <a class="btn ghost sm" href="/api/documents/${esc(d.id)}/file" target="_blank" rel="noopener">Open</a>
-      <button class="btn plain sm" data-act="doc-del" data-id="${esc(d.id)}" aria-label="Delete document">🗑</button>
-    </div>`).join(""):emptyHTML("📁","No documents yet","Upload prescriptions and important papers here.")}
+      <div class="small">${esc(fmtDate(d.doc_date||d.created_at||d.uploaded_at||d.date))}${d.doc_type?" · "+esc(d.doc_type):""}${d.original_name&&d.title?" · "+esc(d.original_name):""}</div></div>
+      <a class="btn ghost sm" href="/api/documents/${esc(d.id)}/file" target="_blank" rel="noopener" title="Open ${esc(d.title||d.original_name||"document")}">Open</a>
+      ${editRemoveBtns("doc-edit","doc-del",d.id,"",d.title||d.original_name||"document")}
+    </div>`;}).join(""):emptyHTML("📁","No documents yet","Upload prescriptions and important papers here.")}
   </div>`;
   $("#doc-form",body).onsubmit=async e=>{
     e.preventDefault();
@@ -1730,12 +1833,83 @@ async function renderDocuments(body,owner){
   };
 }
 
+function documentEditModal(doc){
+  if(!doc)return toast("Document not loaded — reopen the list and try again",true);
+  const members=visibleMembers(),pets=(state.dash&&state.dash.pets||[]);
+  const cur=doc.pet_id!=null?"p:"+doc.pet_id:(doc.member_id!=null?"m:"+doc.member_id:"");
+  const opts=[...members.map(m=>({v:"m:"+m.id,l:m.name})),
+              ...pets.map(p=>({v:"p:"+p.id,l:"🐶 "+p.name}))];
+  if(cur&&!opts.some(o=>o.v===cur))opts.unshift({v:cur,l:"Current owner"});
+  openModal(modalHead("Edit document")+`
+  <form id="doc-edit-form">
+    <label>Title</label><input name="title" value="${esc(doc.title||"")}" placeholder="Document title">
+    <div class="grid2">
+      <div><label>Type</label><input name="doc_type" list="doc-types-edit" value="${esc(doc.doc_type||"")}" placeholder="Prescription, Discharge…">
+        <datalist id="doc-types-edit"><option value="Prescription"></option><option value="Discharge summary"></option><option value="Lab report"></option><option value="Insurance"></option><option value="Vaccination card"></option><option value="Other"></option></datalist></div>
+      <div><label>Document date</label><input name="doc_date" type="date" value="${esc(String(doc.doc_date||doc.created_at||"").slice(0,10))}"></div>
+    </div>
+    <label>Belongs to</label><select name="owner">
+      ${opts.map(o=>`<option value="${esc(o.v)}" ${o.v===cur?"selected":""}>${esc(o.l)}</option>`).join("")}
+    </select>
+    <label>Replace file (optional — leave empty to keep current${doc.original_name?": "+esc(doc.original_name):""})</label>
+    <input name="file" type="file" accept=".pdf,image/*">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save changes</button>
+  </form>`);
+  $("#doc-edit-form").onsubmit=async e=>{
+    e.preventDefault();const d=formData(e.target);
+    const owner=d.owner||cur;
+    const member_id=owner.startsWith("m:")?(Number(owner.slice(2))||owner.slice(2)):null;
+    const pet_id=owner.startsWith("p:")?(Number(owner.slice(2))||owner.slice(2)):null;
+    const file=e.target.querySelector("[name=file]").files[0];
+    await guard(async()=>{
+      if(file){
+        const fd=new FormData();
+        fd.append("title",d.title||"");fd.append("doc_type",d.doc_type||"");
+        fd.append("doc_date",d.doc_date||"");
+        fd.append("member_id",member_id==null?"":member_id);
+        fd.append("pet_id",pet_id==null?"":pet_id);
+        fd.append("file",file);
+        await api(`/api/documents/${doc.id}`,{method:"PUT",body:fd});
+      }else{
+        await api(`/api/documents/${doc.id}`,{method:"PUT",body:{
+          title:d.title||null,doc_type:d.doc_type||null,
+          doc_date:d.doc_date||null,member_id,pet_id}});
+      }
+      toast("Document updated ✓");await refreshDash();closeModal();render();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+
 /* ============================== Medicine database ============================== */
+function catalogModal(existing){
+  const x=existing||{};
+  const forms=["Tablet","Capsule","Syrup","Injection","Inhaler","Drops","Cream","Powder","Other"];
+  openModal(modalHead(existing?"Edit custom medicine":"Add custom medicine to database")+`
+  <form id="cat-form">
+    <div class="grid2"><div><label>Brand name</label><input name="brand" required value="${esc(x.brand||"")}"></div>
+    <div><label>Strength</label><input name="strength" placeholder="500 mg" value="${esc(x.strength||"")}"></div></div>
+    <div class="grid2"><div><label>Generic / salt</label><input name="generic" value="${esc(x.generic||"")}"></div>
+    <div><label>Form</label><select name="form">${forms.map(f=>`<option ${String(x.form||"Tablet").toLowerCase()===f.toLowerCase()?"selected":""}>${f}</option>`).join("")}</select></div></div>
+    <label>Category</label><input name="category" placeholder="Diabetes, BP, Pain relief…" value="${esc(x.category||"")}">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">${existing?"Save changes":"Save to database"}</button>
+  </form>`);
+  $("#cat-form").onsubmit=async e=>{
+    e.preventDefault();
+    await guard(async()=>{
+      if(existing) await api(`/api/catalog/${existing.id}`,{method:"PUT",body:cleanEmpty(formData(e.target))});
+      else await api("/api/catalog",{method:"POST",body:cleanEmpty(formData(e.target))});
+      toast(existing?"Medicine updated ✓":"Saved to database ✓");closeModal();
+      if(state.route.name==="catalog")render();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
 async function renderCatalog(main){
   main.innerHTML=topbarHTML()+`<h1>📚 Medicine Database</h1>
   <div class="card">
     <label>Search brand or generic</label>
-    <input id="cat-search" placeholder="e.g. Crocin, Paracetamol…" autocomplete="off">
+    <input id="cat-search" placeholder="e.g. Crocin, Paracetamol…" autocomplete="off" value="${esc(state.catQ||"")}">
     <div id="cat-cats" style="margin-top:.6rem"></div>
     <div class="row between" style="margin-top:.6rem">
       <span class="small" id="cat-count"></span>
@@ -1743,7 +1917,7 @@ async function renderCatalog(main){
     </div>
   </div>
   <div id="cat-results">${loadingHTML()}</div>`;
-  let category="",timer=null;
+  let category=state.catCategory||"",timer=null;
   async function load(){
     const q=$("#cat-search").value.trim();
     const el=$("#cat-results");el.innerHTML=loadingHTML("Searching…");
@@ -1754,38 +1928,23 @@ async function renderCatalog(main){
       $("#cat-cats").innerHTML=cats.length?`<button class="chip tap ${!category?"on":"grey"}" data-cat-filter="">All</button>`+
         cats.map(c=>{const name=typeof c==="string"?c:c.name;
           return `<button class="chip tap ${category===name?"on":"grey"}" data-cat-filter="${esc(name)}">${esc(name)}${typeof c==="object"&&c.count?" ("+c.count+")":""}</button>`;}).join(""):"";
-      $$("[data-cat-filter]").forEach(b=>b.onclick=()=>{category=b.dataset.catFilter;load();});
+      state.catQ=q;state.catCategory=category;
+      $$("[data-cat-filter]").forEach(b=>b.onclick=()=>{category=b.dataset.catFilter;state.catCategory=category;load();});
       const res=r.results||[];
-      el.innerHTML=res.length?`<div class="card" style="padding:.4rem 1rem">${res.map(x=>`
+      el.innerHTML=res.length?`<div class="card" style="padding:.4rem 1rem">${res.map(x=>{regRow("catalog",x);return `
         <div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line)">
           <div class="grow"><span class="b" style="font-size:1.05rem">${esc(x.brand)}</span> ${esc(x.strength||"")}
             <div class="small">${esc(x.generic||"")} · ${esc(x.form||"")}${x.category?" · "+esc(x.category):""}${x.custom?" · custom":""}</div>
             ${(x.taken_by||[]).length?`<span class="chip">Taken by ${x.taken_by.map(esc).join(", ")}</span>`:""}</div>
-          ${x.custom&&isAdmin()?`<button class="btn plain sm" data-act="catalog-del" data-id="${esc(x.id)}" aria-label="Delete custom medicine">🗑</button>`:""}
-        </div>`).join("")}</div>`
+          ${x.custom?`<span class="row-actions">${editBtn("catalog-edit",x.id,"","Edit "+x.brand)}
+            ${isAdmin()?removeBtn("catalog-del",x.id,"","Remove "+x.brand):`<span class="small" title="Only admin can remove custom medicines">Admin removes</span>`}</span>`
+            :`<span class="chip grey" title="Built-in medicine — cannot be edited or removed">Built-in</span>`}
+        </div>`;}).join("")}</div>`
         :`<div class="card">${emptyHTML("🔍","No medicines found","Try another spelling, or add it as a custom medicine.")}</div>`;
     }catch(e){el.innerHTML=`<div class="card">${emptyHTML("⚠️","Search failed",e.message)}</div>`;}
   }
   $("#cat-search").oninput=()=>{clearTimeout(timer);timer=setTimeout(load,300);};
-  $("#cat-add").onclick=()=>{
-    openModal(modalHead("Add custom medicine to database")+`
-    <form id="cat-form">
-      <div class="grid2"><div><label>Brand name</label><input name="brand" required></div>
-      <div><label>Strength</label><input name="strength" placeholder="500 mg"></div></div>
-      <div class="grid2"><div><label>Generic / salt</label><input name="generic"></div>
-      <div><label>Form</label><select name="form">${["Tablet","Capsule","Syrup","Injection","Inhaler","Drops","Cream","Powder","Other"].map(f=>`<option>${f}</option>`).join("")}</select></div></div>
-      <label>Category</label><input name="category" placeholder="Diabetes, BP, Pain relief…">
-      <div style="height:.9rem"></div>
-      <button class="btn block" type="submit">Save to database</button>
-    </form>`);
-    $("#cat-form").onsubmit=async e=>{
-      e.preventDefault();
-      await guard(async()=>{
-        await api("/api/catalog",{method:"POST",body:cleanEmpty(formData(e.target))});
-        toast("Saved to database ✓");closeModal();load();
-      },e.target.querySelector("button"),"Saving…").catch(()=>{});
-    };
-  };
+  $("#cat-add").onclick=()=>catalogModal(null);
   load();
 }
 
@@ -1853,14 +2012,14 @@ function petOverviewHTML(p,logs){
     ${kv("Vet",[p.vet_name,p.vet_phone].filter(Boolean).join(" · "))}
     ${kv("Emergency vet",p.emergency_vet)}
     <div class="row" style="margin-top:.8rem">
-      <button class="btn ghost" data-act="edit-pet" data-id="${esc(p.id)}">✏️ Edit pet</button>
-      ${isAdmin()?`<button class="btn plain" data-act="del-pet" data-id="${esc(p.id)}">🗑 Delete pet</button>`:""}
+      ${editBtn("edit-pet",p.id,"","Edit "+p.name)}
+      ${isAdmin()?removeBtn("del-pet",p.id,"","Remove "+p.name):""}
     </div>
   </div>
   <div class="card"><h3 style="margin-top:0">Upcoming due</h3>
-    ${upcoming.length?upcoming.map(l=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
-      <span><b>${esc(l.title)}</b> <span class="small">${esc(logTypeLabel(l.log_type))} · last ${esc(fmtDate(l.log_date))}</span></span>
-      ${petDueChip(l)}</div>`).join("")
+    ${upcoming.length?upcoming.map(l=>{regRow("petlog",l);return `<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+      <span class="grow"><b>${esc(l.title)}</b> <span class="small">${esc(logTypeLabel(l.log_type))} · last ${esc(fmtDate(l.log_date))}</span> ${petDueChip(l)}</span>
+      ${editRemoveBtns("pet-log-edit","pet-log-del",l.id,`data-pid="${esc(p.id)}"`,l.title)}</div>`;}).join("")
     :`<p class="muted">Nothing due. Add vaccination / deworming records with next-due dates and reminders will show here.</p>`}
   </div>
   <div class="grid2">
@@ -1871,28 +2030,28 @@ function petOverviewHTML(p,logs){
   </div>`;
 }
 function logTypeLabel(t){
-  return {vaccination:"Vaccination",deworming:"Deworming",tick:"Tick/Flea",vet_visit:"Vet visit",
+  return {vaccination:"Vaccination",deworming:"Deworming",tick:"Tick/Flea",vet_visit:"Vet visit",vet:"Vet visit",
     medicine:"Medicine",weight:"Weight",note:"Note"}[t]||t||"Log";
 }
 const VACCINES=["Anti-rabies","DHPPiL 9-in-1","Corona","Kennel cough","DHPPiL + Lepto","Parvo"];
 const DEWORM_SUGGEST=["Drontal Plus","Kiwof","Canworm","Bravecto (tick)","Simparica (tick)","NexGard (tick)","Frontline spot-on"];
 function petLogTabHTML(p,logs,tab){
-  const types=tab==="deworming"?["deworming","tick"]:[tab];
+  const types=tab==="deworming"?["deworming","tick"]:tab==="vet_visit"?["vet","vet_visit"]:[tab];
   const list=logs.filter(l=>types.includes(l.log_type))
     .sort((a,b)=>String(b.log_date).localeCompare(String(a.log_date)));
   const titles={vaccination:"💉 Vaccinations",deworming:"🪱 Deworming & Tick",vet_visit:"🩺 Vet Visits",medicine:"💊 Medicines"};
   return `
   <button class="btn block" data-act="add-pet-log" data-id="${esc(p.id)}" data-type="${tab}">＋ Add ${esc(titles[tab].replace(/^[^ ]+ /,""))} record</button>
   <div style="height:.85rem"></div>
-  ${list.length?list.map(l=>{
-    const d=l.details||{};
+  ${list.length?list.map(l=>{regRow("petlog",l);
+    const d=detailsObj(l);
     return `<div class="card"><div class="row between"><div class="grow">
       <span class="b">${esc(l.title)}</span> ${petDueChip(l)}
       <div class="small">${esc(logTypeLabel(l.log_type))} · ${esc(fmtDate(l.log_date))}</div>
       ${Object.entries(d).filter(([,v])=>v!=null&&v!=="").map(([k,v])=>
         `<div class="small"><b>${esc(k.replace(/_/g," "))}:</b> ${esc(v)}</div>`).join("")}
     </div>
-    <button class="btn plain sm" data-act="pet-log-del" data-id="${esc(l.id)}" data-pid="${esc(p.id)}" aria-label="Delete record">🗑</button></div></div>`;
+    ${editRemoveBtns("pet-log-edit","pet-log-del",l.id,`data-pid="${esc(p.id)}"`,l.title)}</div></div>`;
   }).join(""):`<div class="card">${emptyHTML("🐾","No records yet","Add the first record with the button above.")}</div>`}`;
 }
 function petWeightHTML(p,logs){
@@ -1907,15 +2066,15 @@ function petWeightHTML(p,logs){
   </div><div style="height:.85rem"></div>
   <div class="card"><h3 style="margin-top:0">Weight (kg)${p.weight!=null?` — current ${num(p.weight)} kg`:""}</h3>
     ${pts.length?lineChart(pts,{unit:"kg"}):`<p class="muted">Add weight entries to see the trend.</p>`}
-    ${[...weights].reverse().map(l=>`<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
-      <span><b>${num((l.details||{}).weight!=null?l.details.weight:l.weight)} kg</b> <span class="small">${esc(fmtDate(l.log_date))}${l.title&&l.title!=="Weight"?" · "+esc(l.title):""}</span></span>
-      <button class="btn plain sm" data-act="pet-log-del" data-id="${esc(l.id)}" data-pid="${esc(p.id)}" aria-label="Delete">🗑</button></div>`).join("")}
+    ${[...weights].reverse().map(l=>{regRow("petlog",l);return `<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
+      <span class="grow"><b>${num(detailsObj(l).weight!=null?detailsObj(l).weight:l.weight)} kg</b> <span class="small">${esc(fmtDate(l.log_date))}${l.title&&l.title!=="Weight"?" · "+esc(l.title):""}</span></span>
+      ${editRemoveBtns("pet-log-edit","pet-log-del",l.id,`data-pid="${esc(p.id)}"`,"weight "+fmtDate(l.log_date))}</div>`;}).join("")}
   </div>
   <div class="card"><h3 style="margin-top:0">Notes</h3>
-    ${notes.length?notes.map(l=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+    ${notes.length?notes.map(l=>{regRow("petlog",l);return `<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
       <div class="grow"><b>${esc(l.title)}</b><div class="small">${esc(fmtDate(l.log_date))}</div>
-      ${(l.details||{}).note?`<div>${esc(l.details.note)}</div>`:""}</div>
-      <button class="btn plain sm" data-act="pet-log-del" data-id="${esc(l.id)}" data-pid="${esc(p.id)}" aria-label="Delete">🗑</button></div>`).join("")
+      ${detailsObj(l).note?`<div>${esc(detailsObj(l).note)}</div>`:""}</div>
+      ${editRemoveBtns("pet-log-edit","pet-log-del",l.id,`data-pid="${esc(p.id)}"`,l.title)}</div>`;}).join("")
     :`<p class="muted">No notes yet — food changes, behaviour, anything useful.</p>`}
   </div>`;
 }
@@ -1923,10 +2082,12 @@ function petTimelineHTML(p,logs){
   const items=[...logs].sort((a,b)=>String(b.log_date).localeCompare(String(a.log_date)));
   const ico={vaccination:"💉",deworming:"🪱",tick:"🕷️",vet_visit:"🩺",medicine:"💊",weight:"⚖️",note:"📝"};
   return `<div class="card"><h3 style="margin-top:0">Timeline — ${esc(p.name)}</h3>
-  ${items.length?`<div class="timeline">${items.map(l=>`<div class="tl-item">
-    <span class="small b">${esc(fmtDate(l.log_date))}</span>
-    <div>${ico[l.log_type]||"🐾"} <span class="b">${esc(l.title)}</span> <span class="small">${esc(logTypeLabel(l.log_type))}</span> ${petDueChip(l)}</div>
-  </div>`).join("")}</div>`:emptyHTML("🕐","Nothing yet","Vaccinations, vet visits and weight entries will appear here.")}
+  ${items.length?`<div class="timeline">${items.map(l=>{regRow("petlog",l);return `<div class="tl-item">
+    <div class="row between" style="align-items:flex-start"><div class="grow">
+      <span class="small b">${esc(fmtDate(l.log_date))}</span>
+      <div>${ico[l.log_type]||"🐾"} <span class="b">${esc(l.title)}</span> <span class="small">${esc(logTypeLabel(l.log_type))}</span> ${petDueChip(l)}</div>
+    </div>${editRemoveBtns("pet-log-edit","pet-log-del",l.id,`data-pid="${esc(p.id)}"`,l.title)}</div>
+  </div>`;}).join("")}</div>`:emptyHTML("🕐","Nothing yet","Vaccinations, vet visits and weight entries will appear here.")}
   </div>`;
 }
 function petFormModal(pet){
@@ -1978,54 +2139,78 @@ function petFormModal(pet){
     },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
   };
 }
-function petLogModal(petId,type){
-  const isVax=type==="vaccination",isDew=type==="deworming",isVet=type==="vet_visit",
-        isMed=type==="medicine",isWeight=type==="weight",isNote=type==="note";
-  const title=isVax?"Add vaccination":isDew?"Add deworming / tick":isVet?"Add vet visit":
-              isMed?"Add pet medicine":isWeight?"Add weight":"Add note";
-  openModal(modalHead(title)+`
+const PET_LOG_TYPES=[["vaccination","Vaccination"],["deworming","Deworming"],["tick","Tick / flea"],
+  ["vet_visit","Vet visit"],["medicine","Medicine"],["weight","Weight"],["note","Note"]];
+function petLogModal(petId,type,existing,draft){
+  const base=existing||{};
+  let curType=(draft&&draft.log_type)||base.log_type||type||"note";
+  if(curType==="vet")curType="vet_visit";
+  const det=Object.assign({},detailsObj(base),(draft&&draft.details)||{});
+  const titleVal=draft?draft.title:(base.title||(curType==="weight"?"Weight":""));
+  const isVax=curType==="vaccination",isDew=curType==="deworming"||curType==="tick",
+        isVet=curType==="vet_visit",isMed=curType==="medicine",
+        isWeight=curType==="weight",isNote=curType==="note";
+  const known={vaccination:["batch","clinic","notes"],deworming:["batch","clinic","notes"],
+    tick:["batch","clinic","notes"],vet_visit:["vet","diagnosis","treatment","notes"],
+    medicine:["dose","frequency","notes"],weight:["weight","notes"],note:["note","notes"]}[curType]||["notes"];
+  const extraKeys=Object.keys(det).filter(k=>!known.includes(k)&&det[k]!=null&&det[k]!=="");
+  const dv=k=>det[k]==null?"":esc(det[k]);
+  openModal(modalHead((existing?"Edit record":"Add record")+" — "+logTypeLabel(curType))+`
   <form id="petlog-form">
-    ${isVax?`<label>Vaccine</label><div>${VACCINES.map(v=>`<button type="button" class="chip tap pick-chip" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>
-      <input name="title" required placeholder="Vaccine name" style="margin-top:.4rem">`:""}
-    ${isDew?`<label>Type</label><select name="log_type"><option value="deworming">Deworming</option><option value="tick">Tick / flea</option></select>
-      <label>Product</label><div>${DEWORM_SUGGEST.map(v=>`<button type="button" class="chip tap pick-chip" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>
-      <input name="title" required placeholder="Product name" style="margin-top:.4rem">`:""}
-    ${isVet?`<label>Reason / title</label><input name="title" required placeholder="Annual checkup, fever, skin issue…">
-      <div class="grid2"><div><label>Vet / clinic</label><input name="d_vet"></div>
-      <div><label>Diagnosis</label><input name="d_diagnosis"></div></div>
-      <label>Treatment / prescription</label><textarea name="d_treatment" rows="2"></textarea>`:""}
-    ${isMed?`<label>Medicine</label><input name="title" required placeholder="Medicine name + strength">
-      <div class="grid2"><div><label>Dose</label><input name="d_dose" placeholder="1 tablet"></div>
-      <div><label>Frequency</label><input name="d_frequency" placeholder="Twice daily, 5 days"></div></div>`:""}
-    ${isWeight?`<label>Weight (kg)</label><input name="d_weight" type="number" step="0.1" inputmode="decimal" required placeholder="24.5">
-      <input type="hidden" name="title" value="Weight">`:""}
-    ${isNote?`<label>Title</label><input name="title" required placeholder="Food change, behaviour…">
-      <label>Note</label><textarea name="d_note" rows="3"></textarea>`:""}
+    <label>Record type</label>
+    <select name="log_type" id="petlog-type">
+      ${PET_LOG_TYPES.map(([k,l])=>`<option value="${k}" ${curType===k?"selected":""}>${l}</option>`).join("")}
+    </select>
+    ${isVax?`<label>Vaccine</label><div>${VACCINES.map(v=>`<button type="button" class="chip tap pick-chip ${titleVal===v?"on":""}" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>`:""}
+    ${isDew?`<label>Product</label><div>${DEWORM_SUGGEST.map(v=>`<button type="button" class="chip tap pick-chip ${titleVal===v?"on":""}" data-v="${esc(v)}">${esc(v)}</button>`).join("")}</div>`:""}
+    <label>${isVax?"Vaccine name":isDew?"Product name":isMed?"Medicine":isNote?"Title":isVet?"Reason / title":"Title"}</label>
+    <input name="title" required value="${esc(titleVal)}" placeholder="${isMed?"Medicine name + strength":isVet?"Annual checkup, fever, skin issue…":""}">
+    ${isVet?`<div class="grid2"><div><label>Vet / clinic</label><input name="d_vet" value="${dv("vet")}"></div>
+      <div><label>Diagnosis</label><input name="d_diagnosis" value="${dv("diagnosis")}"></div></div>
+      <label>Treatment / prescription</label><textarea name="d_treatment" rows="2">${dv("treatment")}</textarea>`:""}
+    ${isMed?`<div class="grid2"><div><label>Dose</label><input name="d_dose" placeholder="1 tablet" value="${dv("dose")}"></div>
+      <div><label>Frequency</label><input name="d_frequency" placeholder="Twice daily, 5 days" value="${dv("frequency")}"></div></div>`:""}
+    ${isWeight?`<label>Weight (kg)</label><input name="d_weight" type="number" step="0.1" inputmode="decimal" required placeholder="24.5" value="${dv("weight")}">`:""}
+    ${isNote?`<label>Note</label><textarea name="d_note" rows="3">${dv("note")}</textarea>`:""}
     ${(isVax||isDew)?`<div class="grid2">
-      <div><label>Batch / brand</label><input name="d_batch"></div>
-      <div><label>Given by / clinic</label><input name="d_clinic"></div></div>`:""}
+      <div><label>Batch / brand</label><input name="d_batch" value="${dv("batch")}"></div>
+      <div><label>Given by / clinic</label><input name="d_clinic" value="${dv("clinic")}"></div></div>`:""}
+    ${extraKeys.map(k=>`<label>${esc(k.replace(/_/g," "))}</label><input name="d_${esc(k)}" value="${dv(k)}">`).join("")}
     <div class="grid2">
-      <div><label>Date</label><input name="log_date" type="date" value="${todayStr()}" required></div>
-      ${isWeight||isNote?"":`<div><label>Next due date</label><input name="next_due" type="date"></div>`}
+      <div><label>Date</label><input name="log_date" type="date" value="${esc(String((draft&&draft.log_date)||base.log_date||todayStr()).slice(0,10))}" required></div>
+      <div><label>Next due date</label><input name="next_due" type="date" value="${esc(String((draft&&draft.next_due)||base.next_due||"").slice(0,10))}"></div>
     </div>
-    <label>Notes</label><input name="d_notes">
+    <label>Notes</label><input name="d_notes" value="${dv("notes")}">
+    <label>Linked document ID (optional)</label>
+    <input name="document_id" type="number" inputmode="numeric" value="${esc((draft&&draft.document_id)||base.document_id||"")}" placeholder="Leave empty if none">
     <div style="height:.9rem"></div>
-    <button class="btn block" type="submit">Save record</button>
+    <button class="btn block" type="submit">${existing?"Save changes":"Save record"}</button>
   </form>`);
   $$(".pick-chip").forEach(c=>c.onclick=()=>{
     $$(".pick-chip").forEach(x=>x.classList.remove("on"));c.classList.add("on");
     const inp=$("[name=title]");if(inp)inp.value=c.dataset.v;
   });
-  $("#petlog-form").onsubmit=async e=>{
-    e.preventDefault();const raw=formData(e.target);
+  const collect=()=>{
+    const raw=formData($("#petlog-form"));
     const details={};
     Object.keys(raw).forEach(k=>{if(k.startsWith("d_")&&raw[k]!=="")details[k.slice(2)]=raw[k];});
     if(details.weight!=null)details.weight=Number(details.weight);
-    const body={log_type:raw.log_type||type,title:raw.title,log_date:raw.log_date,
-      next_due:raw.next_due||null,details};
+    return {log_type:raw.log_type,title:raw.title,log_date:raw.log_date,
+      next_due:raw.next_due||null,details,
+      document_id:raw.document_id?(Number(raw.document_id)||raw.document_id):null};
+  };
+  $("#petlog-type").onchange=e=>{
+    const d=collect();d.log_type=e.target.value;
+    if(d.log_type==="weight"&&!d.title)d.title="Weight";
+    petLogModal(petId,d.log_type,existing,d);
+  };
+  $("#petlog-form").onsubmit=async e=>{
+    e.preventDefault();const body=collect();
     await guard(async()=>{
-      await api(`/api/pets/${petId}/logs`,{method:"POST",body});
-      toast("Record saved ✓");delete state.cache["pet"+petId];await refreshDash();closeModal();render();
+      if(existing) await api(`/api/pet-logs/${existing.id}`,{method:"PUT",body});
+      else await api(`/api/pets/${petId}/logs`,{method:"POST",body});
+      toast(existing?"Record updated ✓":"Record saved ✓");
+      delete state.cache["pet"+petId];await refreshDash();closeModal();render();
     },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
   };
 }
@@ -2077,11 +2262,18 @@ async function renderReminders(main){
     </div>`).join("")}</div>`:""}
   <div class="card"><div class="row between"><h3 style="margin:0">Custom reminders</h3>
     <button class="btn ghost sm" data-act="add-custom-reminder">＋ Add</button></div>
-    ${custom.length?custom.map(c=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+    ${custom.length?custom.map(c=>{regRow("customreminder",c);
+      const who=c.member_id!=null?((memberById(c.member_id)||{}).name||"Member"):
+                c.pet_id!=null?("🐶 "+((petById(c.pet_id)||{}).name||"Pet")):"Whole family";
+      return `<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
       <div class="grow"><span class="b">${esc(c.title)}</span>
-      <div class="small">${esc(fmtDateTime(c.remind_at))}${c.repeat?" · repeats "+esc(c.repeat):""}</div></div>
-      <button class="btn plain sm" data-act="custom-reminder-del" data-id="${esc(c.id)}" aria-label="Delete reminder">🗑</button></div>`).join("")
+      ${c.active===false||c.active===0?`<span class="chip grey">Off</span>`:""}
+      <div class="small">${esc(fmtDateTime(c.remind_at))}${c.repeat&&c.repeat!=="none"?" · repeats "+esc(c.repeat):""} · ${esc(who)}</div></div>
+      ${editRemoveBtns("custom-reminder-edit","custom-reminder-del",c.id,"",c.title)}</div>`;}).join("")
     :`<p class="muted">No custom reminders. Add one for appointments, refills, or anything else.</p>`}
+  </div>
+  <div class="card"><h3 style="margin-top:0">🧾 Dose history</h3>
+    <div id="dose-history">${loadingHTML("Loading dose history…")}</div>
   </div>
   <div class="card"><h3 style="margin-top:0">Reminder settings</h3>
     <div id="rem-settings">${loadingHTML()}</div>
@@ -2091,6 +2283,47 @@ async function renderReminders(main){
   </div>`;
   renderReminderSettings($("#rem-settings"));
   renderTelegramBox($("#tg-box"));
+  renderDoseHistory($("#dose-history"));
+}
+async function renderDoseHistory(el,memberId){
+  if(!el)return;
+  const members=visibleMembers();
+  const filterHTML=members.length>1?`<label>Show doses for</label>
+    <select id="dh-member"><option value="">All members</option>
+    ${members.map(m=>`<option value="${esc(m.id)}" ${String(memberId||"")===String(m.id)?"selected":""}>${esc(m.name)}</option>`).join("")}
+    </select><div style="height:.5rem"></div>`:"";
+  el.innerHTML=filterHTML+loadingHTML("Loading dose history…");
+  const sel=$("#dh-member",el);
+  if(sel)sel.onchange=()=>renderDoseHistory(el,sel.value||null);
+  let logs=[];
+  try{
+    const qs=memberId?`?member_id=${encodeURIComponent(memberId)}`:"";
+    const r=await api("/api/reminders/dose-history"+qs);
+    logs=(r&&r.dose_logs)||[];
+  }catch(e){
+    el.innerHTML=filterHTML+`<p class="muted">Dose history could not be loaded: ${esc(e.message)}</p>`;
+    const s2=$("#dh-member",el);if(s2)s2.onchange=()=>renderDoseHistory(el,s2.value||null);
+    return;
+  }
+  if(!document.body.contains(el))return;
+  logs.forEach(l=>regRow("doselog",l));
+  const groups={};
+  logs.forEach(l=>{const k=String(l.dose_date||"").slice(0,10)||"Unknown date";(groups[k]=groups[k]||[]).push(l);});
+  const dates=Object.keys(groups).sort().reverse();
+  const chip=a=>a==="taken"?`<span class="chip green">✓ Taken</span>`:
+    a==="skipped"||a==="skip"?`<span class="chip grey">Skipped</span>`:
+    a==="snoozed"||a==="snooze"?`<span class="chip amber">Snoozed</span>`:
+    `<span class="chip">${esc(a||"")}</span>`;
+  el.innerHTML=filterHTML+(logs.length?dates.map(d=>`
+    <div class="small b" style="margin-top:.7rem">${esc(fmtDate(d))}</div>
+    ${groups[d].map(l=>`<div class="row between" style="padding:.5rem 0;border-bottom:1px solid var(--line)">
+      <div class="grow"><span class="b">${esc(l.medicine||"Medicine")}</span> ${esc(l.strength||"")} ${chip(l.action)}
+        <div class="small">${esc(l.member_name||"")} · ${esc(l.slot||"")}${l.qty!=null?" · qty "+num(l.qty):""}${l.snoozed_until?" · snoozed until "+esc(fmtDateTime(l.snoozed_until)):""}${l.created_at?" · marked "+esc(fmtDateTime(l.created_at)):""}</div></div>
+      <button class="btn plain sm" data-act="dose-undo" data-id="${esc(l.id)}" title="Undo ${esc(l.medicine||"dose")} (${esc(l.slot||"")}, ${esc(fmtDate(l.dose_date))})" aria-label="Undo dose log">↩️ Undo</button>
+    </div>`).join("")}`).join("")
+    :`<p class="muted">No dose history yet. Taken / skipped / snoozed doses will appear here, and any entry can be undone.</p>`);
+  const sel2=$("#dh-member",el);
+  if(sel2)sel2.onchange=()=>renderDoseHistory(el,sel2.value||null);
 }
 async function renderReminderSettings(el){
   if(!el)return;
@@ -2201,31 +2434,41 @@ async function telegramCodeModal(memberId,name){
       <button class="btn block" data-act="close-modal">Done</button>`);
   }catch(e){toast(e.message,true);closeModal();}
 }
-function customReminderModal(){
+function customReminderModal(existing){
+  const c=existing||{};
   const members=visibleMembers(),pets=(state.dash&&state.dash.pets||[]).filter(p=>!p.archived);
-  openModal(modalHead("Add custom reminder")+`
+  const who=c.member_id!=null?"m:"+c.member_id:(c.pet_id!=null?"p:"+c.pet_id:"");
+  const repeat=c.repeat&&c.repeat!=="none"?c.repeat:"";
+  openModal(modalHead(existing?"Edit custom reminder":"Add custom reminder")+`
   <form id="cr-form">
-    <label>Reminder</label><input name="title" required placeholder="Refill Papa's BP medicine, Eye checkup…">
-    <label>Date &amp; time</label><input name="remind_at" type="datetime-local" required value="${nowLocalInput()}">
+    <label>Reminder</label><input name="title" required placeholder="Refill Papa's BP medicine, Eye checkup…" value="${esc(c.title||"")}">
+    <label>Date &amp; time</label><input name="remind_at" type="datetime-local" required value="${existing?dtInput(c.remind_at):nowLocalInput()}">
     <label>Repeat</label><select name="repeat">
-      <option value="">One time</option><option value="daily">Daily</option><option value="weekly">Weekly</option>
-      <option value="monthly">Monthly</option><option value="yearly">Yearly</option></select>
-    <label>For</label><select name="who">
-      <option value="">Whole family</option>
-      ${members.map(m=>`<option value="m:${esc(m.id)}">${esc(m.name)}</option>`).join("")}
-      ${pets.map(p=>`<option value="p:${esc(p.id)}">🐶 ${esc(p.name)}</option>`).join("")}
+      <option value="" ${!repeat?"selected":""}>One time</option>
+      ${["daily","weekly","monthly","yearly"].map(r=>`<option value="${r}" ${repeat===r?"selected":""}>${r[0].toUpperCase()+r.slice(1)}</option>`).join("")}
     </select>
+    <label>For</label><select name="who">
+      <option value="" ${!who?"selected":""}>Whole family</option>
+      ${members.map(m=>`<option value="m:${esc(m.id)}" ${who==="m:"+m.id?"selected":""}>${esc(m.name)}</option>`).join("")}
+      ${pets.map(p=>`<option value="p:${esc(p.id)}" ${who==="p:"+p.id?"selected":""}>🐶 ${esc(p.name)}</option>`).join("")}
+    </select>
+    <div class="setting-row"><div><div class="b">Active</div><div class="small">Off = paused, reminder kept</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" name="active" ${existing&&(c.active===false||c.active===0)?"":"checked"}><span class="track"></span></label></div>
     <div style="height:.9rem"></div>
-    <button class="btn block" type="submit">Save reminder</button>
+    <button class="btn block" type="submit">${existing?"Save changes":"Save reminder"}</button>
   </form>`);
   $("#cr-form").onsubmit=async e=>{
     e.preventDefault();const d=formData(e.target);
-    const body={title:d.title,remind_at:d.remind_at,repeat:d.repeat||null,member_id:null,pet_id:null};
+    const body={title:d.title,remind_at:d.remind_at,repeat:d.repeat||"none",
+      member_id:null,pet_id:null,
+      active:!!e.target.querySelector("[name=active]").checked};
     if(d.who.startsWith("m:"))body.member_id=Number(d.who.slice(2))||d.who.slice(2);
     if(d.who.startsWith("p:"))body.pet_id=Number(d.who.slice(2))||d.who.slice(2);
     await guard(async()=>{
-      await api("/api/custom-reminders",{method:"POST",body});
-      toast("Reminder saved ✓");closeModal();render();
+      if(existing) await api(`/api/custom-reminders/${existing.id}`,{method:"PUT",body});
+      else await api("/api/custom-reminders",{method:"POST",body});
+      toast(existing?"Reminder updated ✓":"Reminder saved ✓");
+      await refreshDash();closeModal();render();
     },e.target.querySelector("button"),"Saving…").catch(()=>{});
   };
 }
@@ -2276,14 +2519,16 @@ async function renderMembersAdmin(main){
   ${members.length?members.map(m=>`<div class="card" style="${m.archived?"opacity:.6":""}">
     <div class="row"><div class="avatar">${esc(initials(m.name))}</div>
       <div class="grow"><span class="b">${esc(m.name)}</span> ${m.archived?`<span class="chip grey">Archived</span>`:""}
-      <div class="small">${[ageFromDob(m.dob),m.sex,m.username?("login: "+m.username):"no login",m.telegram_connected?"Telegram ✓":""].filter(Boolean).map(esc).join(" · ")}</div></div>
+      <div class="small">${[ageFromDob(m.dob),m.sex,m.telegram_connected?"Telegram ✓":""].filter(Boolean).map(esc).join(" · ")}</div>
+      <div>${loginChip(m)}</div></div>
     </div>
     <div class="row" style="margin-top:.7rem">
       <button class="btn ghost sm" data-act="open-member" data-id="${esc(m.id)}">Open</button>
-      <button class="btn ghost sm" data-act="edit-member" data-id="${esc(m.id)}">✏️ Edit</button>
-      <button class="btn ghost sm" data-act="member-login" data-id="${esc(m.id)}">🔑 Login</button>
+      ${editBtn("edit-member",m.id,"","Edit "+m.name)}
+      <button class="btn ghost sm" data-act="member-login" data-id="${esc(m.id)}" title="${loginInfo(m).has?(loginInfo(m).label==="Disabled"?"Reactivate login for "+esc(m.name):"Reset login password for "+esc(m.name)):"Set login for "+esc(m.name)}">🔑 ${loginInfo(m).has?(loginInfo(m).label==="Disabled"?"Reactivate login":"Reset login"):"Set login"}</button>
+      ${loginInfo(m).has?`<button class="btn plain sm" data-act="member-login-del" data-id="${esc(m.id)}" title="Remove login for ${esc(m.name)} (records stay)">🗑 Remove login</button>`:""}
       <button class="btn plain sm" data-act="archive-member" data-id="${esc(m.id)}" data-archived="${m.archived?"1":""}">${m.archived?"Unarchive":"Archive"}</button>
-      <button class="btn plain sm" data-act="del-member" data-id="${esc(m.id)}">🗑 Delete</button>
+      ${removeBtn("del-member",m.id,"","Remove "+m.name)}
     </div></div>`).join("")
   :`<div class="card">${emptyHTML("👨‍👩‍👧‍👦","No members yet","Add your family members to begin.")}</div>`}`;
 }
@@ -2320,24 +2565,25 @@ function memberFormModal(member){
   };
 }
 function memberLoginModal(memberId){
-  const m=memberById(memberId);
-  openModal(modalHead("Set login"+(m?" — "+m.name:""))+`
-    <p class="small">This login lets ${m?esc(m.name):"the member"} see <b>only their own records</b> plus pets. ${m&&m.username?`Current username: <b>${esc(m.username)}</b>. Setting again resets the password.`:""}</p>
+  const m=memberById(memberId),li=loginInfo(m||{});
+  openModal(modalHead((li.has?(li.label==="Disabled"?"Reactivate login":"Reset login"):"Set login")+(m?" — "+m.name:""))+`
+    <p class="small">This login lets ${m?esc(m.name):"the member"} see <b>only their own records</b> plus pets.
+    ${li.has?`Current username: <b>${esc(m.username||"")}</b> · status <b>${li.label}</b>. ${li.label==="Disabled"?"Saving a new password reactivates this login.":"Saving again resets the password."}`:"No login yet for this member."}</p>
     <form id="mlogin-form">
       <label>Username</label><input name="username" required value="${esc((m&&m.username)||"")}" autocomplete="off">
-      <label>Password</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
+      <label>${li.has?"New password":"Password"}</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
       <div style="height:.9rem"></div>
-      <button class="btn block" type="submit">Save login</button>
+      <button class="btn block" type="submit">${li.label==="Disabled"?"Reactivate login":"Save login"}</button>
     </form>`);
   $("#mlogin-form").onsubmit=async e=>{
     e.preventDefault();
     await guard(async()=>{
       await api(`/api/members/${memberId}/login`,{method:"POST",body:formData(e.target)});
-      toast("Login saved ✓");await refreshDash();closeModal();render();
+      toast(li.label==="Disabled"?"Login reactivated ✓":"Login saved ✓");
+      await refreshDash();closeModal();render();
     },e.target.querySelector("button"),"Saving…").catch(()=>{});
   };
 }
-
 
 /* ============================== Search ============================== */
 function highlightText(text,q){
@@ -2548,6 +2794,8 @@ async function renderLearnedBox(el){
   try{
     const r=await api("/api/learned-tests");
     const customs=r.custom_parameters||[],aliases=r.aliases||[];
+    customs.forEach(c=>regRow("learnedcustom",c));
+    aliases.forEach(a=>regRow("learnedalias",a));
     if(!customs.length&&!aliases.length){
       el.innerHTML=`<p class="small">Nothing learned yet. Correct a test name while reviewing a report and the system will remember it.</p>`;
       return;
@@ -2555,26 +2803,115 @@ async function renderLearnedBox(el){
     el.innerHTML=`
       ${customs.length?`<div class="small b">Custom tests (${customs.length})</div>
         ${customs.map(c=>`<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
-          <span class="grow"><b>${esc(c.display)}</b> <span class="small">${esc(c.result_type||"numeric")}${c.unit?" · "+esc(c.unit):""}</span></span>
-          ${isAdmin()?`<button class="btn plain sm" data-learned-custom-del="${esc(c.id)}" aria-label="Delete custom test">🗑</button>`:""}
+          <span class="grow"><b>${esc(c.display)}</b> <span class="small">${esc(c.result_type||"numeric")}${c.unit?" · "+esc(c.unit):""}${c.result_type==="text"?(c.normal_text?" · normal: "+esc(c.normal_text):""):(c.ref_low!=null||c.ref_high!=null?" · range "+(c.ref_low!=null?num(c.ref_low):"")+" – "+(c.ref_high!=null?num(c.ref_high):""):"")}</span></span>
+          ${isAdmin()?`<span class="row-actions">
+            <button class="btn ghost sm" data-learned-custom-edit="${esc(c.id)}" title="Edit ${esc(c.display)}" aria-label="Edit ${esc(c.display)}">✏️ Edit</button>
+            <button class="btn plain sm" data-learned-custom-del="${esc(c.id)}" title="Remove ${esc(c.display)}" aria-label="Remove ${esc(c.display)}">🗑 Remove</button></span>`:""}
         </div>`).join("")}`:""}
       ${aliases.length?`<div class="small b" style="margin-top:.6rem">Learned names (${aliases.length})</div>
         ${aliases.map(a=>`<div class="row between" style="padding:.45rem 0;border-bottom:1px solid var(--line)">
           <span class="grow">“${esc(a.alias_text)}” → <b>${esc(a.parameter_display||a.parameter_key)}</b></span>
-          ${isAdmin()?`<button class="btn plain sm" data-learned-alias-del="${esc(a.id)}" aria-label="Delete learned name">🗑</button>`:""}
+          ${isAdmin()?`<span class="row-actions">
+            <button class="btn ghost sm" data-learned-alias-edit="${esc(a.id)}" title="Edit learned name ${esc(a.alias_text)}" aria-label="Edit learned name ${esc(a.alias_text)}">✏️ Edit</button>
+            <button class="btn plain sm" data-learned-alias-del="${esc(a.id)}" title="Remove learned name ${esc(a.alias_text)}" aria-label="Remove learned name ${esc(a.alias_text)}">🗑 Remove</button></span>`:""}
         </div>`).join("")}`:""}
-      ${isAdmin()?"":`<p class="small">Only admin can delete learned tests.</p>`}`;
+      ${isAdmin()?"":`<p class="small">Only admin can edit or remove learned tests.</p>`}`;
+    const refresh=()=>{state.labParams=null;renderLearnedBox(el);};
+    $$("[data-learned-alias-edit]",el).forEach(b=>b.onclick=()=>{
+      const a=getRow("learnedalias",b.dataset.learnedAliasEdit);
+      if(a)learnedAliasModal(a,refresh);
+    });
+    $$("[data-learned-custom-edit]",el).forEach(b=>b.onclick=()=>{
+      const c=getRow("learnedcustom",b.dataset.learnedCustomEdit);
+      if(c)learnedCustomModal(c,refresh);
+    });
     $$("[data-learned-alias-del]",el).forEach(b=>b.onclick=async()=>{
-      if(!await confirmDlg("Forget this name?","Future reports will no longer map this wording automatically. Saved reports are unchanged.","Forget"))return;
-      await api(`/api/learned-tests/alias/${b.dataset.learnedAliasDel}`,{method:"DELETE"});
-      state.labParams=null;toast("Learned name removed");renderLearnedBox(el);
+      const a=getRow("learnedalias",b.dataset.learnedAliasDel);
+      if(!await confirmDlg("Remove learned name?",`Forget “${a?a.alias_text:"this name"}”${a?" → "+(a.parameter_display||a.parameter_key):""}? Future reports will no longer map this wording automatically. Saved reports are unchanged.`,"Remove"))return;
+      try{await api(`/api/learned-tests/alias/${b.dataset.learnedAliasDel}`,{method:"DELETE"});
+        toast("Learned name removed");refresh();}
+      catch(e){toast(e.message,true);}
     });
     $$("[data-learned-custom-del]",el).forEach(b=>b.onclick=async()=>{
-      if(!await confirmDlg("Delete custom test?","Saved values keep their name; only the definition is removed.","Delete"))return;
-      await api(`/api/learned-tests/custom/${b.dataset.learnedCustomDel}`,{method:"DELETE"});
-      state.labParams=null;toast("Custom test removed");renderLearnedBox(el);
+      const c=getRow("learnedcustom",b.dataset.learnedCustomDel);
+      if(!await confirmDlg("Remove custom test?",`Remove the custom test “${c?c.display:"this test"}”? Saved values keep their name; only the definition is removed.`,"Remove"))return;
+      try{await api(`/api/learned-tests/custom/${b.dataset.learnedCustomDel}`,{method:"DELETE"});
+        toast("Custom test removed");refresh();}
+      catch(e){toast(e.message,true);}
     });
   }catch(e){el.innerHTML=`<p class="small">${esc(e.message)}</p>`;}
+}
+function learnedCustomModal(c,refresh){
+  openModal(modalHead("Edit custom test")+`
+  <form id="lc-form">
+    <label>Display name</label><input name="display" required value="${esc(c.display||"")}">
+    <div class="grid2">
+      <div><label>Unit</label><input name="unit" value="${esc(c.unit||"")}" placeholder="mg/dL, %, U/L…"></div>
+      <div><label>Result type</label><select name="result_type">
+        <option value="numeric" ${c.result_type!=="text"?"selected":""}>Numeric</option>
+        <option value="text" ${c.result_type==="text"?"selected":""}>Text (Negative / Positive…)</option>
+      </select></div>
+    </div>
+    <div class="grid2">
+      <div><label>Normal range — low</label><input name="ref_low" type="number" step="any" inputmode="decimal" value="${c.ref_low==null?"":esc(c.ref_low)}"></div>
+      <div><label>Normal range — high</label><input name="ref_high" type="number" step="any" inputmode="decimal" value="${c.ref_high==null?"":esc(c.ref_high)}"></div>
+    </div>
+    <label>Normal text (for text results)</label>
+    <input name="normal_text" value="${esc(c.normal_text||"")}" placeholder="Negative">
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save changes</button>
+  </form>`);
+  $("#lc-form").onsubmit=async e=>{
+    e.preventDefault();const d=cleanEmpty(formData(e.target));
+    ["ref_low","ref_high"].forEach(k=>{if(d[k]!=null)d[k]=Number(d[k]);});
+    await guard(async()=>{
+      await api(`/api/learned-tests/custom/${c.id}`,{method:"PUT",body:d});
+      toast("Custom test updated ✓");state.labParams=null;closeModal();
+      if(refresh)refresh();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
+}
+async function learnedAliasModal(a,refresh){
+  openModal(modalHead("Edit learned name")+loadingHTML("Loading test list…"));
+  const params=await loadLabParams();
+  const cur=(params||[]).find(p=>p.key===a.parameter_key);
+  const paramField=params&&params.length?`
+    <label>Maps to test (search and choose)</label>
+    <input id="la-param" list="la-param-list" value="${esc(cur?cur.display:(a.parameter_display||a.parameter_key||""))}" autocomplete="off">
+    <datalist id="la-param-list">
+      ${params.map(p=>`<option value="${esc(p.display)}" label="${esc(p.key)}"></option>`).join("")}
+    </datalist>
+    <div class="small">Current key: ${esc(a.parameter_key||"")}. Start typing a test name and pick from the list.</div>`
+    :`<label>Parameter key</label>
+      <input id="la-param" value="${esc(a.parameter_key||"")}" autocomplete="off">
+      <div class="small">Test list could not be loaded — enter the exact parameter key.</div>`;
+  openModal(modalHead("Edit learned name")+`
+  <form id="la-form">
+    <label>Learned wording (as printed on reports)</label>
+    <input name="alias_text" required value="${esc(a.alias_text||"")}">
+    ${paramField}
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">Save changes</button>
+  </form>`);
+  $("#la-form").onsubmit=async e=>{
+    e.preventDefault();const d=formData(e.target);
+    const typed=($("#la-param").value||"").trim();
+    let key=null;
+    if(params&&params.length){
+      const hit=params.find(p=>p.key===typed)||
+        params.find(p=>normLabName(p.display)===normLabName(typed))||
+        params.find(p=>(p.aliases||[]).some(x=>normLabName(x)===normLabName(typed)));
+      if(hit)key=hit.key;
+      else if(/^[a-z0-9_]+$/i.test(typed))key=typed;
+    }else key=typed;
+    if(!key)return toast("Choose a test from the list",true);
+    await guard(async()=>{
+      await api(`/api/learned-tests/alias/${a.id}`,{method:"PUT",
+        body:{alias_text:d.alias_text,parameter_key:key}});
+      toast("Learned name updated ✓");state.labParams=null;closeModal();
+      if(refresh)refresh();
+    },e.target.querySelector("button"),"Saving…").catch(()=>{});
+  };
 }
 function fmtBytes(n){
   n=Number(n)||0;
@@ -2607,9 +2944,9 @@ async function renderBackupBox(el){
           <span class="chip ${b.kind==="auto"?"grey":b.kind==="manual"?"green":"amber"}">${esc(b.kind)}</span>
           <div class="small">${esc(b.name)} · ${fmtBytes(b.size)}</div></div>
         <span class="row">
-          <a class="btn ghost sm" href="/api/backups/${esc(b.name)}/download" download>⬇</a>
-          <button class="btn plain sm" data-backup-restore="${esc(b.name)}">Restore</button>
-          <button class="btn plain sm" data-backup-del="${esc(b.name)}" aria-label="Delete backup">🗑</button>
+          <a class="btn ghost sm" href="/api/backups/${esc(b.name)}/download" download title="Download backup ${esc(b.name)}">⬇ Download</a>
+          <button class="btn plain sm" data-backup-restore="${esc(b.name)}" title="Restore backup ${esc(b.name)}">Restore</button>
+          <button class="btn plain sm" data-backup-del="${esc(b.name)}" title="Remove backup ${esc(b.name)}" aria-label="Remove backup ${esc(b.name)}">🗑 Remove</button>
         </span>
       </div>`).join(""):`<p class="muted">No backups yet. Tap “Backup now”.</p>`}
       </div>`;
@@ -2628,9 +2965,10 @@ async function renderBackupBox(el){
       },e.target,"Backing up…").catch(()=>{});
     };
     $$("[data-backup-del]",el).forEach(b=>b.onclick=async()=>{
-      if(!await confirmDlg("Delete this backup?","The backup file will be deleted from ZimaOS.","Delete"))return;
-      await api(`/api/backups/${b.dataset.backupDel}`,{method:"DELETE"});
-      toast("Backup deleted");renderBackupBox(el);
+      if(!await confirmDlg("Remove this backup?",`Backup “${b.dataset.backupDel}” will be deleted from ZimaOS. This cannot be undone.`,"Remove"))return;
+      try{await api(`/api/backups/${b.dataset.backupDel}`,{method:"DELETE"});
+        toast("Backup removed");renderBackupBox(el);}
+      catch(e){toast(e.message,true);}
     });
     $$("[data-backup-restore]",el).forEach(b=>b.onclick=()=>{
       const name=b.dataset.backupRestore;
@@ -2686,6 +3024,12 @@ document.addEventListener("click",async e=>{
       case "add-member": memberFormModal(null);break;
       case "edit-member": memberFormModal(memberById(id));break;
       case "member-login": memberLoginModal(id);break;
+      case "member-login-del": {
+        const m=memberById(id);
+        if(!await confirmDlg("Remove login?",
+          `Remove the login${m&&m.username?" “"+m.username+"”":""} for ${m?m.name:"this member"}? They will no longer be able to sign in. All their health records stay saved, and you can set a new login any time.`,"Remove login"))break;
+        await api(`/api/members/${id}/login`,{method:"DELETE"});
+        toast("Login removed — records kept");await refreshDash();render();break;}
       case "archive-member": {
         const m=memberById(id);
         await api(`/api/members/${id}`,{method:"PUT",body:{archived:!el.dataset.archived}});
@@ -2693,9 +3037,10 @@ document.addEventListener("click",async e=>{
         await refreshDash();render();break;}
       case "del-member": {
         const m=memberById(id);
-        if(!await confirmDlg("Delete member?",`Delete ${m?m.name:"this member"} and ALL their reports, vitals, medicines and documents? This cannot be undone. Archiving is safer.`,"Delete everything"))break;
+        if(!await confirmDlg("Remove member?",`Remove ${m?m.name:"this member"} and ALL their reports, vitals, medicines and documents? This cannot be undone. Archiving is safer.`,"Remove everything"))break;
         await api(`/api/members/${id}`,{method:"DELETE"});
-        toast("Member deleted");invalidate(id);await refreshDash();go("members");break;}
+        toast("Member removed");invalidate(id);await refreshDash();
+        if(isAdmin())go("members");else go("home");break;}
       case "emergency": go("print",{memberId:id,kind:"emergency"});break;
       case "doctor-summary": go("print",{memberId:id,kind:"doctor"});break;
       case "upload-report": uploadReportModal(id);break;
@@ -2704,55 +3049,95 @@ document.addEventListener("click",async e=>{
       case "report-detail": reportDetailModal(id);break;
       case "report-edit": editReportModal(id);break;
       case "report-file": window.open(`/api/reports/${id}/file`,"_blank");break;
-      case "report-del":
-        if(!await confirmDlg("Delete report?","The report, its values and original file will be deleted.","Delete"))break;
+      case "report-del": {
+        const r=getRow("report",id);
+        if(!await confirmDlg("Remove report?",
+          `Remove the report${r?" dated "+fmtDate(r.report_date)+(r.lab_name?" ("+r.lab_name+")":""):""}? Its values and original file will be deleted. This cannot be undone.`,"Remove"))break;
         await api(`/api/reports/${id}`,{method:"DELETE"});
-        toast("Report deleted");invalidate(mid);await refreshDash();render();break;
+        toast("Report removed");closeModal();invalidate(mid);await refreshDash();render();break;}
       case "add-vital": addVitalModal(id,el.dataset.type||"all");break;
-      case "vital-del":
-        if(!await confirmDlg("Delete reading?","This vitals reading will be removed.","Delete"))break;
+      case "vital-edit": {
+        let v=getRow("vital",id);
+        if(!v&&mid){const data=await memberData(mid);
+          v=(data.vitals.vitals||[]).find(x=>String(x.id)===String(id));}
+        if(v)vitalModal(mid,v.type,v);else toast("Reading not loaded — reopen Vitals and try again",true);
+        break;}
+      case "vital-del": {
+        const v=getRow("vital",id);
+        if(!await confirmDlg("Remove reading?",
+          `Remove this reading${v?": "+vitalLabel(v)+" ("+fmtDateTime(v.recorded_at)+")":""}? This cannot be undone.`,"Remove"))break;
         await api(`/api/vitals/${id}`,{method:"DELETE"});
-        toast("Reading deleted");invalidate(mid);await refreshDash();render();break;
+        toast("Reading removed");invalidate(mid);await refreshDash();render();break;}
       case "add-medicine": addMedicineModal(id);break;
       case "upload-prescription": uploadPrescriptionModal(id);break;
       case "close-and-meds":
         closeModal();state.memberTab="medicines";go("member",{memberId:id});break;
       case "edit-medicine": {
-        const data=await memberData(mid);
-        const med=data.medicines.find(x=>String(x.id)===String(id));
-        if(med) editMedicineModal(mid,med);break;}
-      case "stop-medicine":
-        if(!await confirmDlg("Stop medicine?","It will move to Past / stopped and reminders will end. History is kept.","Stop medicine"))break;
+        let med=getRow("medicine",id);
+        if(!med&&mid){const data=await memberData(mid);
+          med=data.medicines.find(x=>String(x.id)===String(id));}
+        if(med) editMedicineModal(mid,med);
+        else toast("Medicine not loaded — reopen Medicines and try again",true);
+        break;}
+      case "stop-medicine": {
+        const med=getRow("medicine",id);
+        if(!await confirmDlg("Stop medicine?",`Stop ${med?med.name:"this medicine"}? It will move to Past / stopped and reminders will end. History is kept.`,"Stop medicine"))break;}
         await api(`/api/medicines/${id}/stop`,{method:"POST",body:{}});
         toast("Medicine stopped");invalidate(mid);await refreshDash();render();break;
-      case "del-medicine":
-        if(!await confirmDlg("Delete medicine?","The medicine record will be deleted. Use Stop instead to keep history.","Delete"))break;
+      case "del-medicine": {
+        const med=getRow("medicine",id);
+        if(!await confirmDlg("Remove medicine?",`Remove ${med?med.name+(med.strength?" "+med.strength:""):"this medicine"}? The medicine record will be deleted. Use Stop instead to keep history.`,"Remove"))break;
         await api(`/api/medicines/${id}`,{method:"DELETE"});
-        toast("Medicine deleted");invalidate(mid);await refreshDash();render();break;
+        toast("Medicine removed");invalidate(mid);await refreshDash();render();break;}
       case "stock":
         await api(`/api/medicines/${id}/stock`,{method:"POST",body:{delta:Number(el.dataset.delta)}});
         invalidate(mid);await refreshDash();render();break;
       case "add-visit": addVisitModal(id);break;
-      case "visit-del":
-        if(!await confirmDlg("Delete visit?","This doctor visit record will be removed.","Delete"))break;
+      case "visit-edit": {
+        let v=getRow("visit",id);
+        if(!v&&mid){const data=await memberData(mid);
+          v=data.visits.find(x=>String(x.id)===String(id));}
+        if(v)visitModal(mid,v);else toast("Visit not loaded — reopen Visits and try again",true);
+        break;}
+      case "visit-del": {
+        const v=getRow("visit",id);
+        if(!await confirmDlg("Remove visit?",`Remove the visit${v?": "+visitName(v):""}? This cannot be undone.`,"Remove"))break;
         await api(`/api/visits/${id}`,{method:"DELETE"});
-        toast("Visit deleted");invalidate(mid);render();break;
+        toast("Visit removed");invalidate(mid);await refreshDash();render();break;}
       case "add-testdue": addTestDueModal(id);break;
+      case "testdue-edit": {
+        let td=getRow("testdue",id);
+        if(!td&&mid){const data=await memberData(mid);
+          td=data.testDues.find(x=>String(x.id)===String(id));}
+        if(td)testDueModal(mid||td.member_id,td);
+        else toast("Test due not loaded — reopen and try again",true);
+        break;}
       case "testdue-done":
         await api(`/api/test-dues/${id}/done`,{method:"POST",body:{}});
         toast("Marked done ✓");state.cache={};await refreshDash();render();break;
-      case "testdue-del":
-        if(!await confirmDlg("Delete test due?","This scheduled test reminder will be removed.","Delete"))break;
+      case "testdue-del": {
+        const td=getRow("testdue",id);
+        const nm=td&&(td.title||td.test_name);
+        if(!await confirmDlg("Remove test due?",`Remove ${nm?"“"+nm+"”":"this scheduled test reminder"}${td?" due "+fmtDate(td.due_date||td.next_due):""}?`,"Remove"))break;
         await api(`/api/test-dues/${id}`,{method:"DELETE"});
-        toast("Deleted");state.cache={};await refreshDash();render();break;
-      case "doc-del":
-        if(!await confirmDlg("Delete document?","The document file will be deleted from ZimaOS.","Delete"))break;
+        toast("Test due removed");if(mid)invalidate(mid);else state.cache={};
+        await refreshDash();render();break;}
+      case "doc-edit": documentEditModal(getRow("document",id));break;
+      case "doc-del": {
+        const d=getRow("document",id);
+        const nm=d&&(d.title||d.original_name);
+        if(!await confirmDlg("Remove document?",`Remove ${nm?"“"+nm+"”":"this document"}? The file will be deleted from ZimaOS. This cannot be undone.`,"Remove"))break;
         await api(`/api/documents/${id}`,{method:"DELETE"});
-        toast("Document deleted");render();break;
-      case "catalog-del":
-        if(!await confirmDlg("Delete custom medicine?","It will be removed from the medicine database. Existing prescriptions are not changed.","Delete"))break;
+        toast("Document removed");await refreshDash();render();break;}
+      case "catalog-edit": {
+        const x=getRow("catalog",id);
+        if(x)catalogModal(x);else toast("Medicine not loaded — search again and try Edit",true);
+        break;}
+      case "catalog-del": {
+        const x=getRow("catalog",id);
+        if(!await confirmDlg("Remove custom medicine?",`Remove ${x?x.brand+(x.strength?" "+x.strength:""):"this medicine"} from the medicine database? Existing prescriptions are not changed.`,"Remove"))break;
         await api(`/api/catalog/${id}`,{method:"DELETE"});
-        toast("Removed from database");render();break;
+        toast("Removed from database");render();break;}
       case "add-pet": petFormModal(null);break;
       case "edit-pet": {
         let p=petById(id);
@@ -2760,25 +3145,47 @@ document.addEventListener("click",async e=>{
         petFormModal(p||{id});break;}
       case "del-pet": {
         const p=petById(id);
-        if(!await confirmDlg("Delete pet?",`Delete ${p?p.name:"this pet"} and all their records? This cannot be undone.`,"Delete everything"))break;
+        if(!await confirmDlg("Remove pet?",`Remove ${p?p.name:"this pet"} and all their records? This cannot be undone.`,"Remove everything"))break;
         await api(`/api/pets/${id}`,{method:"DELETE"});
-        toast("Pet deleted");delete state.cache["pet"+id];await refreshDash();go("pets");break;}
+        toast("Pet removed");delete state.cache["pet"+id];await refreshDash();go("pets");break;}
       case "add-pet-log": petLogModal(id,el.dataset.type);break;
-      case "pet-log-del":
-        if(!await confirmDlg("Delete record?","This pet record will be removed.","Delete"))break;
+      case "pet-log-edit": {
+        let l=getRow("petlog",id);
+        if(!l&&el.dataset.pid){const logs=await petLogs(el.dataset.pid);
+          l=logs.find(x=>String(x.id)===String(id));}
+        if(l)petLogModal(el.dataset.pid||l.pet_id,l.log_type,l);
+        else toast("Record not loaded — reopen the pet and try again",true);
+        break;}
+      case "pet-log-del": {
+        const l=getRow("petlog",id);
+        if(!await confirmDlg("Remove record?",`Remove ${l?"“"+l.title+"” ("+logTypeLabel(l.log_type)+", "+fmtDate(l.log_date)+")":"this pet record"}? This cannot be undone.`,"Remove"))break;
         await api(`/api/pet-logs/${id}`,{method:"DELETE"});
-        toast("Record deleted");delete state.cache["pet"+el.dataset.pid];await refreshDash();render();break;
+        toast("Record removed");delete state.cache["pet"+el.dataset.pid];await refreshDash();render();break;}
       case "dose": {
         el.disabled=true;
         await api("/api/reminders/dose",{method:"POST",body:{
           medicine_id:Number(mid)||mid,slot:el.dataset.slot,date:todayStr(),action:el.dataset.action}});
         toast(el.dataset.action==="taken"?"Marked taken ✓":el.dataset.action==="skip"?"Skipped":"Snoozed — will remind again");
         await refreshDash();render();break;}
-      case "add-custom-reminder": customReminderModal();break;
-      case "custom-reminder-del":
-        if(!await confirmDlg("Delete reminder?","This custom reminder will be removed.","Delete"))break;
+      case "add-custom-reminder": customReminderModal(null);break;
+      case "custom-reminder-edit": {
+        const c=getRow("customreminder",id);
+        if(c)customReminderModal(c);else toast("Reminder not loaded — reopen Reminders and try again",true);
+        break;}
+      case "custom-reminder-del": {
+        const c=getRow("customreminder",id);
+        if(!await confirmDlg("Remove reminder?",`Remove ${c?"“"+c.title+"” ("+fmtDateTime(c.remind_at)+")":"this custom reminder"}?`,"Remove"))break;
         await api(`/api/custom-reminders/${id}`,{method:"DELETE"});
-        toast("Reminder deleted");render();break;
+        toast("Reminder removed");await refreshDash();render();break;}
+      case "dose-undo": {
+        const l=getRow("doselog",id);
+        const what=l?`${l.medicine||"dose"}${l.strength?" "+l.strength:""} for ${l.member_name||"member"} — ${l.slot||""}, ${fmtDate(l.dose_date)} (marked ${l.action||""})`:"this dose log entry";
+        const stockNote=l&&l.action==="taken"
+          ?` The stock deducted for this dose${l.qty!=null?" ("+num(l.qty)+")":""} will be restored.`:"";
+        if(!await confirmDlg("Undo dose log?",`Undo ${what}?${stockNote} The dose will show as not marked again.`,"Undo"))break;
+        await api(`/api/reminders/dose/${id}`,{method:"DELETE"});
+        toast("Dose log undone"+(l&&l.action==="taken"?" — stock restored":""));
+        state.cache={};await refreshDash();render();break;}
       case "telegram-code": telegramCodeModal(id,el.dataset.name);break;
       case "telegram-for": {
         const m=memberById(id);

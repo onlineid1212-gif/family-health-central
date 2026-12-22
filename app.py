@@ -90,7 +90,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member',
-  member_id INTEGER);
+  member_id INTEGER, active INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS members(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, dob TEXT, sex TEXT,
   blood_group TEXT, allergies TEXT, conditions TEXT, emergency_contact TEXT,
@@ -140,7 +140,7 @@ CREATE TABLE IF NOT EXISTS documents(
 CREATE TABLE IF NOT EXISTS doctor_visits(
   id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, visit_date TEXT,
   doctor TEXT, speciality TEXT, problem TEXT, advice TEXT,
-  next_visit TEXT, document_id INTEGER);
+  next_visit TEXT, document_id INTEGER, cost REAL);
 CREATE TABLE IF NOT EXISTS test_dues(
   id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL, test_name TEXT,
   interval_months INTEGER, last_done TEXT, next_due TEXT,
@@ -208,6 +208,15 @@ def init_db():
             conn.execute(
                 "ALTER TABLE lab_values ADD COLUMN result_type TEXT"
                 " DEFAULT 'numeric'")
+        user_cols = [r[1] for r in conn.execute("PRAGMA table_info(users)")]
+        if "active" not in user_cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN active INTEGER DEFAULT 1")
+        conn.execute("UPDATE users SET active=1 WHERE active IS NULL")
+        visit_cols = [r[1] for r in conn.execute(
+            "PRAGMA table_info(doctor_visits)")]
+        if "cost" not in visit_cols:
+            conn.execute("ALTER TABLE doctor_visits ADD COLUMN cost REAL")
         conn.execute(
             "UPDATE lab_values SET result_type='text'"
             " WHERE value IS NULL AND value_text IS NOT NULL"
@@ -338,14 +347,17 @@ def current_user(conn=None):
         return None
     conn = conn or get_db()
     row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
-    return dict(row) if row else None
+    if not row or not row["active"]:
+        return None
+    return dict(row)
 
 
 def public_user(u):
     if not u:
         return None
     return {"id": u["id"], "username": u["username"], "role": u["role"],
-            "member_id": u["member_id"]}
+            "member_id": u["member_id"],
+            "active": bool(u.get("active", 1))}
 
 
 def is_admin(u):
@@ -401,8 +413,11 @@ def member_obj(conn, row):
     m.pop("telegram_connect_code", None)
     m["telegram_connected"] = bool(row["telegram_chat_id"])
     urow = conn.execute(
-        "SELECT username FROM users WHERE member_id=?", (m["id"],)).fetchone()
+        "SELECT username, active FROM users WHERE member_id=?",
+        (m["id"],)).fetchone()
     m["username"] = urow[0] if urow else None
+    m["has_login"] = bool(urow)
+    m["login_active"] = bool(urow[1]) if urow else None
     m["archived"] = bool(m.get("archived"))
     return m
 
@@ -994,6 +1009,8 @@ def api_login():
     if not row or not check_password_hash(row["password_hash"],
                                           d.get("password") or ""):
         return err("Wrong username or password", 401)
+    if not row["active"]:
+        return err("Login disabled. Ask admin to re-enable it.", 403)
     session.clear()
     session.permanent = True
     session["user_id"] = row["id"]
@@ -1146,7 +1163,7 @@ def api_member_login(member_id):
                             (member_id,)).fetchone()
     if existing:
         conn.execute(
-            "UPDATE users SET username=?, password_hash=? WHERE id=?",
+            "UPDATE users SET username=?, password_hash=?, active=1 WHERE id=?",
             (username, generate_password_hash(password), existing["id"]))
         user_id, role = existing["id"], existing["role"]
     else:
@@ -1157,7 +1174,35 @@ def api_member_login(member_id):
         user_id, role = cur.lastrowid, "member"
     conn.commit()
     return jsonify({"user": {"id": user_id, "username": username,
-                             "role": role, "member_id": member_id}})
+                             "role": role, "member_id": member_id,
+                             "active": True}})
+
+
+@app.route("/api/members/<int:member_id>/login", methods=["DELETE"])
+def api_member_login_delete(member_id):
+    u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    if not conn.execute("SELECT id FROM members WHERE id=?",
+                        (member_id,)).fetchone():
+        return err("Member not found", 404)
+    row = conn.execute("SELECT * FROM users WHERE member_id=?",
+                       (member_id,)).fetchone()
+    if not row:
+        return err("No login for this member", 404)
+    if row["id"] == u["id"]:
+        return err("You cannot disable your own admin login", 403)
+    if row["role"] == "admin" and row["active"]:
+        active_admins = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role='admin'"
+            " AND COALESCE(active,1)=1").fetchone()[0]
+        if active_admins <= 1:
+            return err("Cannot disable the last active admin login", 403)
+    conn.execute("UPDATE users SET active=0 WHERE id=?", (row["id"],))
+    conn.commit()
+    return jsonify({"ok": True, "member_id": member_id,
+                    "username": row["username"], "login_active": False})
 
 
 # --------------------------------------------------------------------------
@@ -1396,6 +1441,84 @@ def api_learned_alias_delete(alias_id):
     conn.execute("DELETE FROM parameter_aliases WHERE id=?", (alias_id,))
     conn.commit()
     return jsonify({"ok": True})
+
+
+@app.route("/api/learned-tests/alias/<int:alias_id>", methods=["PUT"])
+def api_learned_alias_update(alias_id):
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    row = conn.execute("SELECT * FROM parameter_aliases WHERE id=?",
+                       (alias_id,)).fetchone()
+    if not row:
+        return err("Alias not found", 404)
+    d = body()
+    alias_text = (d.get("alias_text", row["alias_text"]) or "").strip()
+    parameter_key = (d.get("parameter_key", row["parameter_key"])
+                     or "").strip()
+    if not alias_text or not parameter_key:
+        return err("alias_text and parameter_key required")
+    keys = {p["key"] for p in all_lab_params(conn)}
+    if parameter_key not in keys:
+        return err("Unknown parameter_key: %s" % parameter_key)
+    alias_norm = _norm_name(alias_text)
+    clash = conn.execute(
+        "SELECT id FROM parameter_aliases WHERE alias_norm=? AND id<>?",
+        (alias_norm, alias_id)).fetchone()
+    if clash:
+        return err("That alias already exists", 409)
+    conn.execute(
+        "UPDATE parameter_aliases SET alias_norm=?, alias_text=?,"
+        " parameter_key=? WHERE id=?",
+        (alias_norm, alias_text, parameter_key, alias_id))
+    conn.commit()
+    out = dict(conn.execute("SELECT * FROM parameter_aliases WHERE id=?",
+                            (alias_id,)).fetchone())
+    displays = {p["key"]: p["display"] for p in all_lab_params(conn)}
+    out["parameter_display"] = displays.get(parameter_key, parameter_key)
+    return jsonify(out)
+
+
+@app.route("/api/learned-tests/custom/<int:custom_id>", methods=["PUT"])
+def api_learned_custom_update(custom_id):
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    row = conn.execute("SELECT * FROM custom_parameters WHERE id=?",
+                       (custom_id,)).fetchone()
+    if not row:
+        return err("Custom parameter not found", 404)
+    d = body()
+    display = (d.get("display", row["display"]) or "").strip()
+    if not display:
+        return err("Display name required")
+    result_type = (d.get("result_type", row["result_type"])
+                   or "numeric").strip().lower()
+    if result_type not in ("numeric", "text"):
+        return err("result_type must be numeric or text")
+    ref_low = to_float(d["ref_low"]) if "ref_low" in d else row["ref_low"]
+    ref_high = (to_float(d["ref_high"]) if "ref_high" in d
+                else row["ref_high"])
+    if "ref_low" in d and d["ref_low"] not in (None, "") \
+            and ref_low is None:
+        return err("ref_low must be numeric")
+    if "ref_high" in d and d["ref_high"] not in (None, "") \
+            and ref_high is None:
+        return err("ref_high must be numeric")
+    if ref_low is not None and ref_high is not None and ref_low > ref_high:
+        return err("Normal low cannot be greater than normal high")
+    # Key never changes: saved lab values reference it.
+    conn.execute(
+        "UPDATE custom_parameters SET display=?, unit=?, ref_low=?,"
+        " ref_high=?, result_type=?, normal_text=? WHERE id=?",
+        (display, d.get("unit", row["unit"]), ref_low, ref_high,
+         result_type, d.get("normal_text", row["normal_text"]), custom_id))
+    conn.commit()
+    return jsonify(dict(conn.execute(
+        "SELECT * FROM custom_parameters WHERE id=?",
+        (custom_id,)).fetchone()))
 
 
 @app.route("/api/learned-tests/custom/<int:custom_id>", methods=["DELETE"])
@@ -2427,23 +2550,14 @@ def api_vitals(member_id):
         return e
     conn = get_db()
     if request.method == "POST":
-        d = body()
-        vtype = (d.get("type") or "").strip().lower()
-        if vtype not in ("bp", "sugar", "weight", "spo2", "temp"):
-            return err("type must be bp, sugar, weight, spo2 or temp")
-        recorded = d.get("recorded_at") or now_iso()
-        recorded = str(recorded).replace("T", " ")[:19]
-        if len(recorded) == 10:
-            recorded += " " + now_local().strftime("%H:%M:%S")
+        vals, problem = _vital_values(body())
+        if problem:
+            return err(problem)
+        cols = ["member_id"] + list(vals.keys())
         cur = conn.execute(
-            "INSERT INTO vitals(member_id,type,bp_sys,bp_dia,pulse,sugar,"
-            "sugar_type,weight,spo2,temp,note,recorded_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (member_id, vtype, to_float(d.get("bp_sys")),
-             to_float(d.get("bp_dia")), to_float(d.get("pulse")),
-             to_float(d.get("sugar")), d.get("sugar_type"),
-             to_float(d.get("weight")), to_float(d.get("spo2")),
-             to_float(d.get("temp")), d.get("note"), recorded))
+            "INSERT INTO vitals(%s) VALUES(%s)"
+            % (",".join(cols), ",".join("?" * len(cols))),
+            [member_id] + list(vals.values()))
         conn.commit()
         row = conn.execute("SELECT * FROM vitals WHERE id=?",
                            (cur.lastrowid,)).fetchone()
@@ -2459,8 +2573,48 @@ def api_vitals(member_id):
                     "averages": _vitals_averages(conn, member_id)})
 
 
-@app.route("/api/vitals/<int:vital_id>", methods=["DELETE"])
-def api_vital_delete(vital_id):
+def _vital_values(d, existing=None):
+    """Merge+validate a vital payload. Returns (vals, error)."""
+    base = dict(existing) if existing else {}
+    vtype = (d.get("type", base.get("type")) or "").strip().lower()
+    if vtype not in ("bp", "sugar", "weight", "spo2", "temp"):
+        return None, "type must be bp, sugar, weight, spo2 or temp"
+    vals = {"type": vtype}
+    for f in ("bp_sys", "bp_dia", "pulse", "sugar", "weight", "spo2",
+              "temp"):
+        raw = d[f] if f in d else base.get(f)
+        vals[f] = to_float(raw)
+        if f in d and d[f] not in (None, "") and vals[f] is None:
+            return None, "%s must be numeric" % f
+    required = {"bp": ("bp_sys", "bp_dia"), "sugar": ("sugar",),
+                "weight": ("weight",), "spo2": ("spo2",),
+                "temp": ("temp",)}[vtype]
+    for f in required:
+        if vals[f] is None or vals[f] <= 0:
+            return None, "%s is required and must be above 0" % f
+    if vtype == "bp" and vals["bp_sys"] <= vals["bp_dia"]:
+        return None, "Systolic BP must be higher than diastolic BP"
+    if vtype == "spo2" and vals["spo2"] > 100:
+        return None, "SpO2 cannot be above 100"
+    vals["sugar_type"] = d.get("sugar_type", base.get("sugar_type"))
+    if vtype == "sugar" and vals["sugar_type"] not in (
+            None, "", "fasting", "after_food", "random"):
+        return None, "sugar_type must be fasting, after_food or random"
+    vals["note"] = d.get("note", base.get("note"))
+    recorded = d.get("recorded_at", base.get("recorded_at")) or now_iso()
+    recorded = str(recorded).replace("T", " ")[:19]
+    if len(recorded) == 10:
+        recorded += " " + now_local().strftime("%H:%M:%S")
+    try:
+        datetime.strptime(recorded, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None, "recorded_at must be a valid date/time"
+    vals["recorded_at"] = recorded
+    return vals, None
+
+
+@app.route("/api/vitals/<int:vital_id>", methods=["PUT", "DELETE"])
+def api_vital_item(vital_id):
     u, e = require_user()
     if e:
         return e
@@ -2471,9 +2625,19 @@ def api_vital_delete(vital_id):
         return err("Not found", 404)
     if not can_access_member(u, row["member_id"]):
         return err("Forbidden", 403)
-    conn.execute("DELETE FROM vitals WHERE id=?", (vital_id,))
+    if request.method == "DELETE":
+        conn.execute("DELETE FROM vitals WHERE id=?", (vital_id,))
+        conn.commit()
+        return jsonify({"ok": True})
+    vals, problem = _vital_values(body(), existing=row)
+    if problem:
+        return err(problem)
+    sql = ", ".join("%s=?" % f for f in vals)
+    conn.execute("UPDATE vitals SET %s WHERE id=?" % sql,
+                 list(vals.values()) + [vital_id])
     conn.commit()
-    return jsonify({"ok": True})
+    return jsonify(dict(conn.execute(
+        "SELECT * FROM vitals WHERE id=?", (vital_id,)).fetchone()))
 
 
 # --------------------------------------------------------------------------
@@ -2748,9 +2912,9 @@ def api_catalog():
                     "family": family, "frequent": frequent})
 
 
-@app.route("/api/catalog/<int:catalog_id>", methods=["DELETE"])
-def api_catalog_delete(catalog_id):
-    _u, e = require_admin()
+@app.route("/api/catalog/<int:catalog_id>", methods=["PUT", "DELETE"])
+def api_catalog_item(catalog_id):
+    _u, e = require_user()
     if e:
         return e
     conn = get_db()
@@ -2759,7 +2923,39 @@ def api_catalog_delete(catalog_id):
     if not row:
         return err("Not found", 404)
     if not row["custom"]:
-        return err("Only custom catalog entries can be deleted", 403)
+        return err("Seeded catalog entries cannot be edited or deleted; "
+                   "add a custom entry instead", 403)
+    if request.method == "DELETE" and not is_admin(_u):
+        return err("Admin only", 403)
+    if request.method == "PUT":
+        d = body()
+        brand = (d.get("brand", d.get("name", row["brand"])) or "").strip()
+        if not brand:
+            return err("Brand name required")
+        vals = {"brand": brand,
+                "generic": d.get("generic", row["generic"]),
+                "strength": d.get("strength", row["strength"]),
+                "form": d.get("form", row["form"]),
+                "category": d.get("category", row["category"]) or "Other"}
+        clash = conn.execute(
+            "SELECT id FROM medicine_catalog WHERE id<>?"
+            " AND LOWER(brand)=LOWER(?)"
+            " AND COALESCE(strength,'')=COALESCE(?,'')"
+            " AND COALESCE(generic,'')=COALESCE(?,'')",
+            (catalog_id, brand, vals["strength"],
+             vals["generic"])).fetchone()
+        if clash:
+            return err("Another catalog entry with same brand, strength "
+                       "and generic already exists", 409)
+        sql = ", ".join("%s=?" % f for f in vals)
+        conn.execute("UPDATE medicine_catalog SET %s WHERE id=?" % sql,
+                     list(vals.values()) + [catalog_id])
+        conn.commit()
+        out = dict(conn.execute(
+            "SELECT * FROM medicine_catalog WHERE id=?",
+            (catalog_id,)).fetchone())
+        out["custom"] = bool(out.get("custom"))
+        return jsonify(out)
     conn.execute("UPDATE medicines SET catalog_id=NULL WHERE catalog_id=?",
                  (catalog_id,))
     conn.execute("DELETE FROM medicine_catalog WHERE id=?", (catalog_id,))
@@ -2781,14 +2977,14 @@ def api_visits(member_id):
         d = body()
         cur = conn.execute(
             "INSERT INTO doctor_visits(member_id,visit_date,doctor,"
-            "speciality,problem,advice,next_visit,document_id)"
-            " VALUES(?,?,?,?,?,?,?,?)",
+            "speciality,problem,advice,next_visit,document_id,cost)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
             (member_id, d.get("visit_date") or today_local().isoformat(),
              d.get("doctor"), d.get("speciality") or d.get("hospital"),
              d.get("problem") or d.get("reason") or d.get("diagnosis"),
              d.get("advice") or d.get("prescription") or d.get("notes"),
              d.get("next_visit"),
-             to_int(d.get("document_id"))))
+             to_int(d.get("document_id")), to_float(d.get("cost"))))
         conn.commit()
         row = conn.execute("SELECT * FROM doctor_visits WHERE id=?",
                            (cur.lastrowid,)).fetchone()
@@ -2805,8 +3001,8 @@ def api_visits(member_id):
     return jsonify({"visits": rows})
 
 
-@app.route("/api/visits/<int:visit_id>", methods=["DELETE"])
-def api_visit_delete(visit_id):
+@app.route("/api/visits/<int:visit_id>", methods=["PUT", "DELETE"])
+def api_visit_item(visit_id):
     u, e = require_user()
     if e:
         return e
@@ -2817,9 +3013,47 @@ def api_visit_delete(visit_id):
         return err("Not found", 404)
     if not can_access_member(u, row["member_id"]):
         return err("Forbidden", 403)
-    conn.execute("DELETE FROM doctor_visits WHERE id=?", (visit_id,))
+    if request.method == "DELETE":
+        conn.execute("DELETE FROM doctor_visits WHERE id=?", (visit_id,))
+        conn.commit()
+        return jsonify({"ok": True})
+    d = body()
+    vals = {
+        "visit_date": d.get("visit_date", d.get("date", row["visit_date"])),
+        "doctor": d.get("doctor", row["doctor"]),
+        "speciality": d.get("speciality",
+                            d.get("hospital", row["speciality"])),
+        "problem": d.get("problem",
+                         d.get("reason",
+                               d.get("diagnosis", row["problem"]))),
+        "advice": d.get("advice",
+                        d.get("prescription",
+                              d.get("notes", row["advice"]))),
+        "next_visit": d["next_visit"] if "next_visit" in d
+                      else row["next_visit"],
+        "document_id": to_int(d["document_id"]) if "document_id" in d
+                       else row["document_id"],
+        "cost": to_float(d["cost"]) if "cost" in d else row["cost"],
+    }
+    if not parse_date(vals["visit_date"]):
+        return err("visit_date must be a valid date")
+    if vals["next_visit"] and not parse_date(vals["next_visit"]):
+        return err("next_visit must be a valid date")
+    if "cost" in d and d["cost"] not in (None, "") \
+            and vals["cost"] is None:
+        return err("cost must be numeric")
+    if vals["cost"] is not None and vals["cost"] < 0:
+        return err("cost cannot be negative")
+    sql = ", ".join("%s=?" % f for f in vals)
+    conn.execute("UPDATE doctor_visits SET %s WHERE id=?" % sql,
+                 list(vals.values()) + [visit_id])
     conn.commit()
-    return jsonify({"ok": True})
+    out = dict(conn.execute("SELECT * FROM doctor_visits WHERE id=?",
+                            (visit_id,)).fetchone())
+    out["hospital"] = out.get("speciality")
+    out["reason"] = out.get("problem")
+    out["prescription"] = out.get("advice")
+    return jsonify(out)
 
 
 @app.route("/api/members/<int:member_id>/test-dues",
@@ -3012,21 +3246,76 @@ def api_document_file(document_id):
                      download_name=row["original_name"] or p.name)
 
 
-@app.route("/api/documents/<int:document_id>", methods=["DELETE"])
-def api_document_delete(document_id):
-    _u, row, e = _document_access(document_id)
+@app.route("/api/documents/<int:document_id>", methods=["PUT", "DELETE"])
+def api_document_item(document_id):
+    u, row, e = _document_access(document_id)
     if e:
         return e
     conn = get_db()
-    p = safe_data_path(row["file_path"])
-    try:
-        if p and p.is_file():
-            p.unlink()
-    except OSError:
-        pass
-    conn.execute("DELETE FROM documents WHERE id=?", (document_id,))
+    if request.method == "DELETE":
+        p = safe_data_path(row["file_path"])
+        try:
+            if p and p.is_file():
+                p.unlink()
+        except OSError:
+            pass
+        conn.execute("DELETE FROM documents WHERE id=?", (document_id,))
+        conn.commit()
+        return jsonify({"ok": True})
+    # JSON metadata edit, or multipart when replacing the file.
+    if request.files.get("file") or request.form:
+        d = dict(request.form)
+    else:
+        d = body()
+    member_id = (to_int(d["member_id"]) if d.get("member_id") not in
+                 (None, "") else None if "member_id" in d
+                 else row["member_id"])
+    pet_id = (to_int(d["pet_id"]) if d.get("pet_id") not in (None, "")
+              else None if "pet_id" in d else row["pet_id"])
+    # Reassigning to a member: admin any, member only self. Pet docs are
+    # family-visible, so member may move own doc to a pet and back to self.
+    if member_id is not None and not can_access_member(u, member_id):
+        return err("Forbidden", 403)
+    if member_id is None and pet_id is None:
+        return err("member_id or pet_id required")
+    if member_id is not None and not conn.execute(
+            "SELECT id FROM members WHERE id=?", (member_id,)).fetchone():
+        return err("Member not found", 404)
+    if pet_id is not None and not conn.execute(
+            "SELECT id FROM pets WHERE id=?", (pet_id,)).fetchone():
+        return err("Pet not found", 404)
+    title = (d.get("title", row["title"]) or "").strip()
+    if not title:
+        return err("Title required")
+    doc_date = d["doc_date"] if "doc_date" in d else row["doc_date"]
+    if doc_date and not parse_date(doc_date):
+        return err("doc_date must be a valid date")
+    vals = {"member_id": member_id, "pet_id": pet_id,
+            "doc_type": d.get("doc_type", row["doc_type"]),
+            "title": title, "doc_date": doc_date or None}
+    f = request.files.get("file")
+    old_path = row["file_path"]
+    if f and f.filename:
+        if not allowed_file(f.filename):
+            return err("Only PDF, JPG, PNG or WEBP files allowed")
+        stored, original = save_upload(f, DOCUMENTS_DIR)
+        vals["file_path"] = "uploads/documents/" + stored
+        vals["original_name"] = original
+    sql = ", ".join("%s=?" % k for k in vals)
+    conn.execute("UPDATE documents SET %s WHERE id=?" % sql,
+                 list(vals.values()) + [document_id])
     conn.commit()
-    return jsonify({"ok": True})
+    if "file_path" in vals and old_path != vals["file_path"]:
+        p_old = safe_data_path(old_path)
+        try:
+            if p_old and p_old.is_file():
+                p_old.unlink()
+        except OSError:
+            pass
+    out = dict(conn.execute("SELECT * FROM documents WHERE id=?",
+                            (document_id,)).fetchone())
+    out.pop("file_path", None)
+    return jsonify(out)
 
 
 # --------------------------------------------------------------------------
@@ -3128,6 +3417,8 @@ def api_pet_logs(pet_id):
     if request.method == "POST":
         d = body()
         log_type = (d.get("log_type") or d.get("type") or "note").strip()
+        if log_type == "vet_visit":
+            log_type = "vet"
         if log_type not in ("vaccination", "deworming", "tick", "vet",
                             "medicine", "weight", "note"):
             return err("Invalid log_type")
@@ -3163,18 +3454,54 @@ def _pet_log_obj(row):
     return row
 
 
-@app.route("/api/pet-logs/<int:log_id>", methods=["DELETE"])
-def api_pet_log_delete(log_id):
+@app.route("/api/pet-logs/<int:log_id>", methods=["PUT", "DELETE"])
+def api_pet_log_item(log_id):
     _u, e = require_user()
     if e:
         return e
     conn = get_db()
-    if not conn.execute("SELECT id FROM pet_logs WHERE id=?",
-                        (log_id,)).fetchone():
+    row = conn.execute("SELECT * FROM pet_logs WHERE id=?",
+                       (log_id,)).fetchone()
+    if not row:
         return err("Not found", 404)
-    conn.execute("DELETE FROM pet_logs WHERE id=?", (log_id,))
+    if request.method == "DELETE":
+        conn.execute("DELETE FROM pet_logs WHERE id=?", (log_id,))
+        conn.commit()
+        return jsonify({"ok": True})
+    d = body()
+    log_type = (d.get("log_type", d.get("type", row["log_type"]))
+                or "").strip()
+    if log_type == "vet_visit":
+        log_type = "vet"
+    if log_type not in ("vaccination", "deworming", "tick", "vet",
+                        "medicine", "weight", "note"):
+        return err("Invalid log_type")
+    log_date = d.get("log_date", d.get("date", row["log_date"]))
+    if not parse_date(log_date):
+        return err("log_date must be a valid date")
+    next_due = d["next_due"] if "next_due" in d else row["next_due"]
+    if next_due and not parse_date(next_due):
+        return err("next_due must be a valid date")
+    details = d["details"] if "details" in d else row["details"]
+    if details is not None and not isinstance(details, str):
+        details = json.dumps(details)
+    pet_id = to_int(d["pet_id"]) if d.get("pet_id") not in (None, "") \
+        else row["pet_id"]
+    if not conn.execute("SELECT id FROM pets WHERE id=?",
+                        (pet_id,)).fetchone():
+        return err("Pet not found", 404)
+    vals = {"pet_id": pet_id, "log_type": log_type,
+            "title": d.get("title", row["title"]),
+            "log_date": log_date, "next_due": next_due or None,
+            "details": details,
+            "document_id": to_int(d["document_id"])
+                           if "document_id" in d else row["document_id"]}
+    sql = ", ".join("%s=?" % k for k in vals)
+    conn.execute("UPDATE pet_logs SET %s WHERE id=?" % sql,
+                 list(vals.values()) + [log_id])
     conn.commit()
-    return jsonify({"ok": True})
+    return jsonify(_pet_log_obj(dict(conn.execute(
+        "SELECT * FROM pet_logs WHERE id=?", (log_id,)).fetchone())))
 
 
 # --------------------------------------------------------------------------
@@ -3242,6 +3569,69 @@ def api_reminders_dose():
     if not can_access_member(u, med["member_id"]):
         return err("Forbidden", 403)
     return jsonify(record_dose(conn, medicine_id, slot, dose_date, action))
+
+
+@app.route("/api/reminders/dose-history")
+def api_dose_history():
+    u, e = require_user()
+    if e:
+        return e
+    conn = get_db()
+    member_id = to_int(request.args.get("member_id"))
+    if member_id is not None:
+        if not can_access_member(u, member_id):
+            return err("Forbidden", 403)
+        member_ids = [member_id]
+    else:
+        member_ids = visible_member_ids(conn, u)
+    if not member_ids:
+        return jsonify({"dose_logs": []})
+    marks = ",".join("?" * len(member_ids))
+    rows = conn.execute(
+        "SELECT dl.*, md.name AS medicine, md.strength,"
+        " md.qty_per_dose AS qty, mb.name AS member_name"
+        " FROM dose_logs dl"
+        " LEFT JOIN medicines md ON md.id=dl.medicine_id"
+        " LEFT JOIN members mb ON mb.id=dl.member_id"
+        " WHERE dl.member_id IN (%s)"
+        " ORDER BY dl.dose_date DESC, dl.id DESC LIMIT 100" % marks,
+        member_ids).fetchall()
+    return jsonify({"dose_logs": rows_to_dicts(rows)})
+
+
+@app.route("/api/reminders/dose/<int:log_id>", methods=["DELETE"])
+def api_dose_undo(log_id):
+    """Undo a dose log; undoing Taken restores stock exactly once."""
+    u, e = require_user()
+    if e:
+        return e
+    conn = get_db()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM dose_logs WHERE id=?",
+                           (log_id,)).fetchone()
+        if not row:
+            conn.rollback()
+            return err("Dose log not found", 404)
+        if not can_access_member(u, row["member_id"]):
+            conn.rollback()
+            return err("Forbidden", 403)
+        restored = 0
+        if row["action"] == "taken":
+            med = conn.execute("SELECT * FROM medicines WHERE id=?",
+                               (row["medicine_id"],)).fetchone()
+            if med:
+                restored = med["qty_per_dose"] or 1
+                conn.execute(
+                    "UPDATE medicines SET stock=? WHERE id=?",
+                    ((med["stock"] or 0) + restored, med["id"]))
+        conn.execute("DELETE FROM dose_logs WHERE id=?", (log_id,))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return jsonify({"ok": True, "undone_action": row["action"],
+                    "stock_restored": restored})
 
 
 def _next_custom_occurrence(remind_at, repeat):
@@ -3415,8 +3805,9 @@ def api_custom_reminders():
     return jsonify({"custom_reminders": _custom_reminders_for(conn, u)})
 
 
-@app.route("/api/custom-reminders/<int:reminder_id>", methods=["DELETE"])
-def api_custom_reminder_delete(reminder_id):
+@app.route("/api/custom-reminders/<int:reminder_id>",
+           methods=["PUT", "DELETE"])
+def api_custom_reminder_item(reminder_id):
     u, e = require_user()
     if e:
         return e
@@ -3428,9 +3819,53 @@ def api_custom_reminder_delete(reminder_id):
     if row["member_id"] is not None and not can_access_member(
             u, row["member_id"]):
         return err("Forbidden", 403)
-    conn.execute("DELETE FROM custom_reminders WHERE id=?", (reminder_id,))
+    if request.method == "DELETE":
+        conn.execute("DELETE FROM custom_reminders WHERE id=?",
+                     (reminder_id,))
+        conn.commit()
+        return jsonify({"ok": True})
+    d = body()
+    member_id = (to_int(d["member_id"]) if d.get("member_id") not in
+                 (None, "") else None if "member_id" in d
+                 else row["member_id"])
+    pet_id = (to_int(d["pet_id"]) if d.get("pet_id") not in (None, "")
+              else None if "pet_id" in d else row["pet_id"])
+    if member_id is not None and not can_access_member(u, member_id):
+        return err("Forbidden", 403)
+    if member_id is None and pet_id is None:
+        return err("member_id or pet_id required")
+    if member_id is not None and not conn.execute(
+            "SELECT id FROM members WHERE id=?", (member_id,)).fetchone():
+        return err("Member not found", 404)
+    if pet_id is not None and not conn.execute(
+            "SELECT id FROM pets WHERE id=?", (pet_id,)).fetchone():
+        return err("Pet not found", 404)
+    title = (d.get("title", row["title"]) or "").strip()
+    remind_at = str(d.get("remind_at", row["remind_at"]) or "") \
+        .replace("T", " ")
+    if not title or not remind_at:
+        return err("Title and remind_at required")
+    try:
+        datetime.strptime(remind_at[:19], "%Y-%m-%d %H:%M:%S") \
+            if len(remind_at) >= 19 else \
+            datetime.strptime(remind_at[:16], "%Y-%m-%d %H:%M")
+    except ValueError:
+        return err("remind_at must be a valid date/time")
+    repeat = (d.get("repeat", row["repeat"]) or "none").strip().lower()
+    if repeat not in ("none", "daily", "weekly", "monthly"):
+        return err("Invalid repeat")
+    vals = {"member_id": member_id, "pet_id": pet_id, "title": title,
+            "remind_at": remind_at, "repeat": repeat,
+            "active": truthy(d["active"]) if "active" in d
+                      else row["active"]}
+    sql = ", ".join("%s=?" % k for k in vals)
+    conn.execute("UPDATE custom_reminders SET %s WHERE id=?" % sql,
+                 list(vals.values()) + [reminder_id])
     conn.commit()
-    return jsonify({"ok": True})
+    out = dict(conn.execute("SELECT * FROM custom_reminders WHERE id=?",
+                            (reminder_id,)).fetchone())
+    out["active"] = bool(out.get("active"))
+    return jsonify(out)
 
 
 @app.route("/api/reminders/settings", methods=["GET", "PUT"])

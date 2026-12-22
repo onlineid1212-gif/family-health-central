@@ -695,6 +695,213 @@ check("backup traversal blocked", client.get(
 r = client.get("/api/backup")
 check("backup zip", r.status_code == 200 and r.data[:2] == b"PK")
 
+
+# ---- edit/remove every record type (admin) ----
+# vitals edit + validation + delete
+vlist = client.get(f"/api/members/{father}/vitals").get_json()["vitals"]
+bp_vital = [v for v in vlist if v["type"] == "bp"][0]
+r = client.put(f"/api/vitals/{bp_vital['id']}", json={
+    "type": "bp", "bp_sys": 126, "bp_dia": 82, "pulse": 70,
+    "recorded_at": "2026-12-21 09:00:00", "note": "corrected"})
+check("vital edit", r.status_code == 200
+      and r.get_json()["bp_sys"] == 126
+      and r.get_json()["note"] == "corrected", r.get_data(as_text=True))
+check("vital edit validation", client.put(
+    f"/api/vitals/{bp_vital['id']}",
+    json={"type": "bp", "bp_sys": 80, "bp_dia": 90}).status_code == 400)
+tmp_vital = client.post(f"/api/members/{father}/vitals", json={
+    "type": "temp", "temp": 99.1}).get_json()
+check("vital delete", client.delete(
+    f"/api/vitals/{tmp_vital['id']}").status_code == 200)
+# mother records for member-role block checks later
+mother_vital = client.post(f"/api/members/{mother}/vitals", json={
+    "type": "weight", "weight": 62}).get_json()
+mother_visit = client.post(f"/api/members/{mother}/visits", json={
+    "visit_date": "2026-12-10", "doctor": "Dr Mother"}).get_json()
+mother_doc = client.post(
+    "/api/documents",
+    data={"member_id": str(mother), "title": "Mother doc",
+          "doc_type": "report",
+          "file": (io.BytesIO(pdf_bytes), "mother.pdf")},
+    content_type="multipart/form-data").get_json()
+mother_reminder = client.post("/api/custom-reminders", json={
+    "member_id": mother, "title": "Mother reminder",
+    "remind_at": "2027-01-01 09:00", "repeat": "none"}).get_json()
+mother_med = client.post(f"/api/members/{mother}/medicines", json={
+    "name": "Thyronorm", "generic": "Levothyroxine", "strength": "50 mcg",
+    "form": "Tablet", "qty_per_dose": 1, "timings": ["morning"],
+    "stock": 10}).get_json()
+client.post("/api/reminders/dose", json={
+    "medicine_id": mother_med["id"], "slot": "morning",
+    "date": today, "action": "taken"})
+mother_dose_log = [x for x in client.get(
+    f"/api/reminders/dose-history?member_id={mother}"
+).get_json()["dose_logs"] if x["medicine_id"] == mother_med["id"]][0]
+
+# doctor visit edit (incl cost) + delete
+visit_id = visits[0]["id"]
+r = client.put(f"/api/visits/{visit_id}", json={
+    "visit_date": "2026-12-21", "doctor": "Dr Sharma Edited",
+    "speciality": "Diabetology", "problem": "Review edited",
+    "advice": "Continue", "next_visit": "2027-02-01", "cost": 800})
+check("visit edit", r.status_code == 200
+      and r.get_json()["doctor"] == "Dr Sharma Edited"
+      and r.get_json()["cost"] == 800, r.get_data(as_text=True))
+check("visit edit validation", client.put(
+    f"/api/visits/{visit_id}",
+    json={"visit_date": "not-a-date"}).status_code == 400)
+tmp_visit = client.post(f"/api/members/{father}/visits", json={
+    "visit_date": "2026-12-22", "doctor": "Temp"}).get_json()
+check("visit delete", client.delete(
+    f"/api/visits/{tmp_visit['id']}").status_code == 200)
+
+# document edit metadata + replace file + reassign + delete
+docs = client.get(f"/api/documents?member_id={father}").get_json()["documents"]
+doc_id = docs[0]["id"]
+r = client.put(f"/api/documents/{doc_id}", json={
+    "title": "Prescription edited", "doc_type": "prescription",
+    "doc_date": "2026-12-20", "member_id": father, "pet_id": None})
+check("document edit metadata", r.status_code == 200
+      and r.get_json()["title"] == "Prescription edited",
+      r.get_data(as_text=True))
+r = client.put(
+    f"/api/documents/{doc_id}",
+    data={"title": "Prescription replaced", "doc_type": "prescription",
+          "doc_date": "2026-12-21", "member_id": str(father),
+          "file": (io.BytesIO(pdf_bytes), "rx2.pdf")},
+    content_type="multipart/form-data")
+check("document replace file", r.status_code == 200
+      and r.get_json()["original_name"] == "rx2.pdf",
+      r.get_data(as_text=True))
+check("document file after replace",
+      client.get(f"/api/documents/{doc_id}/file").status_code == 200)
+tmp_doc = client.post(
+    "/api/documents",
+    data={"pet_id": str(pet_id), "title": "Temp pet doc",
+          "file": (io.BytesIO(pdf_bytes), "temp.pdf")},
+    content_type="multipart/form-data").get_json()
+r = client.put(f"/api/documents/{tmp_doc['id']}", json={
+    "title": "Moved to Father", "member_id": father, "pet_id": None})
+check("document reassign pet to member", r.status_code == 200
+      and r.get_json()["member_id"] == father)
+check("document delete", client.delete(
+    f"/api/documents/{tmp_doc['id']}").status_code == 200)
+
+# pet log edit (due badge data) + delete
+plog = [x for x in logs if x["log_type"] == "vaccination"][0]
+r = client.put(f"/api/pet-logs/{plog['id']}", json={
+    "log_type": "vaccination", "title": "Anti-rabies booster",
+    "log_date": "2026-12-02", "next_due": "2027-06-01",
+    "details": {"batch": "B123", "vet": "Dr Vet"}})
+check("pet log edit", r.status_code == 200
+      and r.get_json()["next_due"] == "2027-06-01"
+      and r.get_json()["details"]["batch"] == "B123",
+      r.get_data(as_text=True))
+check("pet log edit validation", client.put(
+    f"/api/pet-logs/{plog['id']}",
+    json={"log_type": "bogus", "log_date": "2026-12-02"}).status_code == 400)
+tmp_log = client.post(f"/api/pets/{pet_id}/logs", json={
+    "log_type": "note", "title": "Temp note",
+    "log_date": "2026-12-22", "details": {"note": "x"}}).get_json()
+check("pet log delete", client.delete(
+    f"/api/pet-logs/{tmp_log['id']}").status_code == 200)
+
+# custom reminder edit + delete
+cr = client.post("/api/custom-reminders", json={
+    "member_id": father, "title": "Blood test",
+    "remind_at": "2027-01-05 08:00", "repeat": "none"}).get_json()
+r = client.put(f"/api/custom-reminders/{cr['id']}", json={
+    "title": "Blood test edited", "member_id": father, "pet_id": None,
+    "remind_at": "2027-01-06 09:30", "repeat": "monthly",
+    "active": True})
+check("custom reminder edit", r.status_code == 200
+      and r.get_json()["title"] == "Blood test edited"
+      and r.get_json()["repeat"] == "monthly", r.get_data(as_text=True))
+check("custom reminder validation", client.put(
+    f"/api/custom-reminders/{cr['id']}",
+    json={"title": "x", "remind_at": "junk"}).status_code == 400)
+check("custom reminder delete", client.delete(
+    f"/api/custom-reminders/{cr['id']}").status_code == 200)
+
+# catalog custom edit, seeded protected, custom delete
+custom_cat = [x for x in cat3["results"]
+              if x["brand"] == "TestCustomMed"][0]
+r = client.put(f"/api/catalog/{custom_cat['id']}", json={
+    "brand": "TestCustomMed Forte", "generic": "Testgeneric",
+    "strength": "20 mg", "form": "Capsule", "category": "Vitamins"})
+check("catalog custom edit", r.status_code == 200
+      and r.get_json()["brand"] == "TestCustomMed Forte"
+      and r.get_json()["strength"] == "20 mg", r.get_data(as_text=True))
+check("catalog seeded edit blocked", client.put(
+    f"/api/catalog/{gly['id']}", json={"brand": "Hacked"}).status_code == 403)
+check("catalog custom delete", client.delete(
+    f"/api/catalog/{custom_cat['id']}").status_code == 200)
+
+# learned custom + alias edit (seed rows directly, admin edits)
+conn = fhc.connect()
+conn.execute(
+    "INSERT OR IGNORE INTO custom_parameters(key,display,unit,ref_low,"
+    "ref_high,result_type) VALUES('edit_test_param','Edit Test','mg/dL',"
+    "1,10,'numeric')")
+conn.execute(
+    "INSERT OR IGNORE INTO parameter_aliases(alias_norm,alias_text,"
+    "parameter_key) VALUES('edit alias','Edit Alias','creatinine')")
+conn.commit(); conn.close()
+learned2 = client.get("/api/learned-tests").get_json()
+cust_row = [c for c in learned2["custom_parameters"]
+            if c["key"] == "edit_test_param"][0]
+r = client.put(f"/api/learned-tests/custom/{cust_row['id']}", json={
+    "display": "Edit Test Renamed", "unit": "g/dL", "ref_low": 2,
+    "ref_high": 12, "result_type": "numeric", "normal_text": None})
+check("learned custom edit", r.status_code == 200
+      and r.get_json()["display"] == "Edit Test Renamed"
+      and r.get_json()["key"] == "edit_test_param",
+      r.get_data(as_text=True))
+check("learned custom validation", client.put(
+    f"/api/learned-tests/custom/{cust_row['id']}",
+    json={"display": "x", "ref_low": 20, "ref_high": 10}).status_code == 400)
+alias_row = [a for a in learned2["aliases"]
+             if a["alias_text"] == "Edit Alias"][0]
+r = client.put(f"/api/learned-tests/alias/{alias_row['id']}", json={
+    "alias_text": "Edit Alias 2", "parameter_key": "hba1c"})
+check("learned alias retarget", r.status_code == 200
+      and r.get_json()["parameter_key"] == "hba1c",
+      r.get_data(as_text=True))
+check("learned alias unknown param blocked", client.put(
+    f"/api/learned-tests/alias/{alias_row['id']}",
+    json={"alias_text": "Edit Alias 2",
+          "parameter_key": "nope_param"}).status_code == 400)
+
+# dose history + undo Taken restores stock exactly once; undo Skip
+hist = client.get(
+    f"/api/reminders/dose-history?member_id={father}").get_json()["dose_logs"]
+night_log = [x for x in hist if x["medicine_id"] == med_id
+             and x["slot"] == "night" and x["action"] == "taken"][0]
+meds = client.get(f"/api/members/{father}/medicines").get_json()["medicines"]
+stock_before = [m for m in meds if m["id"] == med_id][0]["stock"]
+r = client.delete(f"/api/reminders/dose/{night_log['id']}")
+check("dose undo taken", r.status_code == 200
+      and r.get_json()["stock_restored"] == 1, r.get_data(as_text=True))
+meds = client.get(f"/api/members/{father}/medicines").get_json()["medicines"]
+check("dose undo restores stock",
+      [m for m in meds if m["id"] == med_id][0]["stock"]
+      == stock_before + 1)
+check("dose double undo blocked", client.delete(
+    f"/api/reminders/dose/{night_log['id']}").status_code == 404)
+client.post("/api/reminders/dose", json={
+    "medicine_id": med_id, "slot": "night", "date": today,
+    "action": "skip"})
+hist = client.get(
+    f"/api/reminders/dose-history?member_id={father}").get_json()["dose_logs"]
+skip_log = [x for x in hist if x["medicine_id"] == med_id
+            and x["slot"] == "night" and x["action"] == "skip"][0]
+check("dose undo skip", client.delete(
+    f"/api/reminders/dose/{skip_log['id']}").status_code == 200)
+rem2 = client.get("/api/reminders").get_json()
+check("dose pending after skip undo", any(
+    x["medicine_id"] == med_id and x["slot"] == "night"
+    and x["status"] == "pending" for x in rem2["today"]))
+
 # ---- member role authz ----
 client.post("/api/logout")
 r = client.post("/api/login", json={"username": "father", "password": "fatherpass1"})
@@ -771,8 +978,92 @@ check("member cannot prescription for other", client.post(
     data={"file": (io.BytesIO(b"x"), "rx.pdf")},
     content_type="multipart/form-data").status_code == 403)
 
+
+# edit/remove member-role blocks (other member's records)
+check("member cannot edit other vital", client.put(
+    f"/api/vitals/{mother_vital['id']}",
+    json={"type": "weight", "weight": 60}).status_code == 403)
+check("member cannot delete other vital", client.delete(
+    f"/api/vitals/{mother_vital['id']}").status_code == 403)
+check("member cannot edit other visit", client.put(
+    f"/api/visits/{mother_visit['id']}",
+    json={"visit_date": "2026-12-11"}).status_code == 403)
+check("member cannot edit other document", client.put(
+    f"/api/documents/{mother_doc['id']}",
+    json={"title": "Hacked"}).status_code == 403)
+check("member cannot edit other reminder", client.put(
+    f"/api/custom-reminders/{mother_reminder['id']}",
+    json={"title": "Hacked",
+          "remind_at": "2027-01-02 09:00"}).status_code == 403)
+check("member cannot undo other dose", client.delete(
+    f"/api/reminders/dose/{mother_dose_log['id']}").status_code == 403)
+check("member cannot dose history other", client.get(
+    f"/api/reminders/dose-history?member_id={mother}").status_code == 403)
+check("member cannot edit catalog", client.put(
+    f"/api/catalog/{gly['id']}", json={"brand": "Hacked"}).status_code == 403)
+check("member cannot edit learned custom", client.put(
+    f"/api/learned-tests/custom/{cust_row['id']}",
+    json={"display": "Hacked"}).status_code == 403)
+check("member cannot remove login", client.delete(
+    f"/api/members/{father}/login").status_code == 403)
+# member can edit own vital
+own_vitals = client.get(f"/api/members/{father}/vitals").get_json()["vitals"]
+own_bp = [v for v in own_vitals if v["type"] == "bp"][0]
+member_cat = client.post("/api/catalog", json={
+    "brand": "MemberCustomMed", "generic": "Membergeneric",
+    "strength": "5 mg", "form": "Tablet", "category": "Other"}).get_json()
+check("member can edit custom catalog", client.put(
+    f"/api/catalog/{member_cat['id']}",
+    json={"brand": "MemberCustomMed Forte"}).status_code == 200)
+check("member cannot delete catalog", client.delete(
+    f"/api/catalog/{member_cat['id']}").status_code == 403)
+vet_log = client.post(f"/api/pets/{pet_id}/logs", json={
+    "log_type": "vet_visit", "title": "Checkup",
+    "log_date": "2026-12-22", "details": {"vet": "Dr Vet"}})
+check("pet vet_visit type normalized", vet_log.status_code == 201
+      and vet_log.get_json()["log_type"] == "vet",
+      vet_log.get_data(as_text=True))
+check("member can edit own vital", client.put(
+    f"/api/vitals/{own_bp['id']}",
+    json={"type": "bp", "bp_sys": 124, "bp_dia": 80}).status_code == 200)
+
 check("unauth blocked after logout", True)
 client.post("/api/logout")
 check("401 unauth", client.get("/api/dashboard").status_code == 401)
+
+# ---- disable / re-enable member login (admin) ----
+r = client.post("/api/login", json={"username": "admin",
+                                    "password": "adminpass1"})
+check("admin re-login for login management", r.status_code == 200)
+check("admin cannot disable own login", client.delete(
+    f"/api/members/{admin_member}/login").status_code == 403)
+r = client.delete(f"/api/members/{father}/login")
+check("disable father login", r.status_code == 200
+      and r.get_json()["login_active"] is False, r.get_data(as_text=True))
+members_now = client.get("/api/members").get_json()["members"]
+father_row = [m for m in members_now if m["id"] == father][0]
+check("member data intact + login status shown",
+      father_row["has_login"] is True
+      and father_row["login_active"] is False
+      and father_row["username"] == "father")
+check("father reports intact after disable",
+      len(client.get(f"/api/members/{father}/reports")
+          .get_json()["reports"]) >= 1)
+client.post("/api/logout")
+r = client.post("/api/login", json={"username": "father",
+                                    "password": "fatherpass1"})
+check("disabled login cannot sign in", r.status_code == 403,
+      r.get_data(as_text=True))
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+r = client.post(f"/api/members/{father}/login",
+                json={"username": "father", "password": "fatherpass2"})
+check("re-enable login via set password", r.status_code == 200
+      and r.get_json()["user"]["active"] is True)
+client.post("/api/logout")
+r = client.post("/api/login", json={"username": "father",
+                                    "password": "fatherpass2"})
+check("re-enabled login works", r.status_code == 200)
+client.post("/api/logout")
 
 print(f"\nALL {len(PASS)} CHECKS PASSED")
