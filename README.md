@@ -28,6 +28,12 @@ messages (medicine name + time) if you enable them.
 - **Reminders on Telegram:** dose reminders with Taken/Snooze/Skip buttons
   in Telegram, test-due, doctor visit, refill and pet due reminders,
   adherence tracking, per-member settings and quiet hours.
+- **Human vaccinations:** per-member vaccine log (flu, tetanus/TT,
+  hepatitis, typhoid and 16 more quick-picks, custom names allowed) with
+  dose, date given, next-due/booster date (auto-suggested intervals,
+  editable), hospital, batch, certificate upload/link, edit/remove on
+  every entry, one-tap "booster done", dashboard due/overdue alerts and
+  Telegram reminders 7 days and 1 day before due.
 - **Dog/pets:** vaccinations, deworming and tick/flea, vet visits,
   medicines, weight chart, health notes, documents, timeline, due alerts.
 - **Also:** test-due tracker, doctor visit log, documents per member/pet,

@@ -157,6 +157,11 @@ CREATE TABLE IF NOT EXISTS dose_logs(
   member_id INTEGER NOT NULL, slot TEXT, dose_date TEXT, action TEXT,
   snoozed_until TEXT, created_at TEXT,
   UNIQUE(medicine_id, slot, dose_date));
+CREATE TABLE IF NOT EXISTS vaccinations(
+  id INTEGER PRIMARY KEY, member_id INTEGER NOT NULL,
+  vaccine_name TEXT NOT NULL, dose_label TEXT, date_given TEXT NOT NULL,
+  next_due_date TEXT, hospital TEXT, batch_no TEXT, notes TEXT,
+  document_id INTEGER, created_at TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS reminder_settings(
   member_id INTEGER PRIMARY KEY, morning TEXT, afternoon TEXT,
   evening TEXT, night TEXT, quiet_start TEXT, quiet_end TEXT,
@@ -1129,8 +1134,9 @@ def api_members_delete(member_id):
     conn.execute(
         "DELETE FROM dose_logs WHERE member_id=? OR medicine_id IN"
         " (SELECT id FROM medicines WHERE member_id=?)", (member_id,))
-    for table in ("reports", "vitals", "medicines", "documents",
-                  "doctor_visits", "test_dues", "custom_reminders"):
+    for table in ("vaccinations", "reports", "vitals", "medicines",
+                  "documents", "doctor_visits", "test_dues",
+                  "custom_reminders"):
         conn.execute("DELETE FROM %s WHERE member_id=?" % table, (member_id,))
     conn.execute("DELETE FROM reminder_settings WHERE member_id=?",
                  (member_id,))
@@ -1216,6 +1222,18 @@ def _latest_vital(conn, member_id, vtype, extra=""):
         (member_id, vtype)).fetchone()
 
 
+# Only the latest entry per vaccine drives due alerts: once a booster
+# is recorded, the previous entry's next-due no longer alerts.
+_VACCINATION_LATEST = (
+    " AND NOT EXISTS (SELECT 1 FROM vaccinations newer"
+    " WHERE newer.member_id=vaccinations.member_id"
+    " AND LOWER(newer.vaccine_name)"
+    "=LOWER(vaccinations.vaccine_name)"
+    " AND (newer.date_given>vaccinations.date_given"
+    " OR (newer.date_given=vaccinations.date_given"
+    " AND newer.id>vaccinations.id)))")
+
+
 def build_alerts(conn, member_ids, include_pets=True):
     alerts = []
     today = today_local().isoformat()
@@ -1232,6 +1250,23 @@ def build_alerts(conn, member_ids, include_pets=True):
                 "text": "%s: %s test overdue (due %s)"
                         % (names.get(r["member_id"], ""), r["test_name"],
                            r["next_due"])})
+        soon = (today_local() + timedelta(days=7)).isoformat()
+        for r in conn.execute(
+                "SELECT * FROM vaccinations WHERE next_due_date IS NOT NULL"
+                + (" AND next_due_date<=? AND member_id IN (%s)"
+                 + _VACCINATION_LATEST) % marks,
+                [soon] + list(member_ids)).fetchall():
+            overdue = r["next_due_date"] < today
+            alerts.append({
+                "level": "high" if overdue else "medium",
+                "kind": "vaccination",
+                "member_id": r["member_id"], "pet_id": None,
+                "tab": "vaccinations",
+                "text": "%s: %s vaccination %s (due %s)"
+                        % (names.get(r["member_id"], ""),
+                           r["vaccine_name"],
+                           "overdue" if overdue else "due soon",
+                           r["next_due_date"])})
         for r in conn.execute(
                 "SELECT * FROM medicines WHERE active=1"
                 " AND member_id IN (%s)" % marks, list(member_ids)).fetchall():
@@ -1353,6 +1388,19 @@ def api_dashboard():
         m["medicine_count"] = conn.execute(
             "SELECT COUNT(*) FROM medicines WHERE member_id=? AND active=1",
             (mid,)).fetchone()[0]
+        m["vaccination_overdue"] = conn.execute(
+            "SELECT COUNT(*) FROM vaccinations WHERE member_id=?"
+            " AND next_due_date IS NOT NULL AND next_due_date<?"
+            + _VACCINATION_LATEST,
+            (mid, today)).fetchone()[0]
+        nxt_vax = conn.execute(
+            "SELECT vaccine_name, next_due_date FROM vaccinations"
+            " WHERE member_id=? AND next_due_date IS NOT NULL"
+            + _VACCINATION_LATEST
+            + " ORDER BY next_due_date LIMIT 1", (mid,)).fetchone()
+        m["next_vaccination"] = (
+            {"vaccine_name": nxt_vax[0], "next_due_date": nxt_vax[1],
+             "overdue": nxt_vax[1] < today} if nxt_vax else None)
         m["test_due_overdue"] = conn.execute(
             "SELECT COUNT(*) FROM test_dues WHERE member_id=? AND active=1"
             " AND next_due<?", (mid, today)).fetchone()[0]
@@ -3156,6 +3204,200 @@ def api_test_due_done(test_due_id):
         "SELECT * FROM test_dues WHERE id=?", (test_due_id,)).fetchone()))
 
 
+
+# --------------------------------------------------------------------------
+# Human vaccinations
+# --------------------------------------------------------------------------
+
+VACCINATION_FIELDS = ("vaccine_name", "dose_label", "date_given",
+                      "next_due_date", "hospital", "batch_no", "notes")
+
+
+def vaccination_obj(conn, row):
+    v = dict(row)
+    today = today_local()
+    due = parse_date(v.get("next_due_date") or "")
+    v["days_until_due"] = (due - today).days if due else None
+    if not due:
+        v["status"] = "no_due"
+    elif due < today:
+        v["status"] = "overdue"
+    elif (due - today).days <= 30:
+        v["status"] = "due_soon"
+    else:
+        v["status"] = "upcoming"
+    v["document_title"] = None
+    if v.get("document_id"):
+        doc = conn.execute("SELECT title, original_name FROM documents"
+                           " WHERE id=?", (v["document_id"],)).fetchone()
+        if doc:
+            v["document_title"] = doc[0] or doc[1]
+    return v
+
+
+def _vaccination_payload():
+    if request.files.get("file") or request.form:
+        return dict(request.form)
+    return body()
+
+
+def _vaccination_values(d, base=None):
+    """Validate + normalise; returns (values, error_response)."""
+    base = dict(base) if base else {}
+    vals = {}
+    for f in VACCINATION_FIELDS:
+        if f in d:
+            v = d[f]
+            vals[f] = v.strip() if isinstance(v, str) else v
+            if vals[f] == "":
+                vals[f] = None
+        elif base:
+            vals[f] = base.get(f)
+    name = vals.get("vaccine_name")
+    if not name:
+        return None, err("Vaccine name required")
+    given = parse_date(vals.get("date_given") or "")
+    if not given:
+        return None, err("Date given required (valid date)")
+    vals["date_given"] = given.isoformat()
+    if vals.get("next_due_date"):
+        due = parse_date(vals["next_due_date"])
+        if not due:
+            return None, err("Next due date must be a valid date")
+        if due < given:
+            return None, err(
+                "Next due date cannot be before the date given")
+        vals["next_due_date"] = due.isoformat()
+    else:
+        vals["next_due_date"] = None
+    return vals, None
+
+
+def _vaccination_document(conn, member_id, d, base_document_id,
+                          vaccine_name, date_given):
+    """Resolve certificate link: uploaded file > document_id > keep base.
+
+    Returns (document_id, error_response). Upload creates a document
+    record for the member; linking requires the document to belong to
+    the same member. remove_document=1 unlinks (document kept)."""
+    f = request.files.get("file")
+    if f and f.filename:
+        if not allowed_file(f.filename):
+            return None, err("Only PDF, JPG, PNG or WEBP files allowed")
+        stored, original = save_upload(f, DOCUMENTS_DIR)
+        cur = conn.execute(
+            "INSERT INTO documents(member_id,pet_id,doc_type,title,"
+            "file_path,original_name,doc_date,created_at)"
+            " VALUES(?,NULL,?,?,?,?,?,?)",
+            (member_id, "Vaccination certificate",
+             "%s vaccination certificate" % vaccine_name,
+             "uploads/documents/" + stored, original,
+             date_given, now_iso()))
+        return cur.lastrowid, None
+    if str(d.get("remove_document") or "") in ("1", "true", "True"):
+        return None, None
+    if "document_id" in d and d.get("document_id") not in (None, ""):
+        doc_id = to_int(d.get("document_id"))
+        doc = conn.execute("SELECT member_id FROM documents WHERE id=?",
+                           (doc_id,)).fetchone() if doc_id else None
+        if not doc:
+            return None, err("Certificate document not found", 404)
+        if doc[0] != member_id:
+            return None, err(
+                "Certificate document belongs to another member", 403)
+        return doc_id, None
+    if "document_id" in d:
+        return None, None
+    return base_document_id, None
+
+
+@app.route("/api/members/<int:member_id>/vaccinations",
+           methods=["GET", "POST"])
+def api_vaccinations(member_id):
+    _u, e = require_member_access(member_id)
+    if e:
+        return e
+    conn = get_db()
+    if not conn.execute("SELECT id FROM members WHERE id=?",
+                        (member_id,)).fetchone():
+        return err("Member not found", 404)
+    if request.method == "POST":
+        d = _vaccination_payload()
+        vals, e = _vaccination_values(d)
+        if e:
+            return e
+        doc_id, e = _vaccination_document(
+            conn, member_id, d, None, vals["vaccine_name"],
+            vals["date_given"])
+        if e:
+            return e
+        vals["document_id"] = doc_id
+        vals["member_id"] = member_id
+        vals["created_at"] = now_iso()
+        vals["updated_at"] = vals["created_at"]
+        cols = list(vals.keys())
+        cur = conn.execute(
+            "INSERT INTO vaccinations(%s) VALUES(%s)"
+            % (",".join(cols), ",".join("?" * len(cols))),
+            [vals[c] for c in cols])
+        conn.commit()
+        row = conn.execute("SELECT * FROM vaccinations WHERE id=?",
+                           (cur.lastrowid,)).fetchone()
+        return jsonify(vaccination_obj(conn, row)), 201
+    rows = conn.execute(
+        "SELECT * FROM vaccinations WHERE member_id=?"
+        " ORDER BY (next_due_date IS NULL), next_due_date,"
+        " date_given DESC, id DESC", (member_id,)).fetchall()
+    return jsonify({"vaccinations": [vaccination_obj(conn, r)
+                                     for r in rows]})
+
+
+def _vaccination_access(vaccination_id):
+    u, e = require_user()
+    if e:
+        return None, None, e
+    conn = get_db()
+    row = conn.execute("SELECT * FROM vaccinations WHERE id=?",
+                       (vaccination_id,)).fetchone()
+    if not row:
+        return None, None, err("Vaccination not found", 404)
+    if not can_access_member(u, row["member_id"]):
+        return None, None, err("Forbidden", 403)
+    return u, row, None
+
+
+@app.route("/api/vaccinations/<int:vaccination_id>",
+           methods=["PUT", "DELETE"])
+def api_vaccination_item(vaccination_id):
+    _u, row, e = _vaccination_access(vaccination_id)
+    if e:
+        return e
+    conn = get_db()
+    if request.method == "DELETE":
+        conn.execute("DELETE FROM vaccinations WHERE id=?",
+                     (vaccination_id,))
+        conn.commit()
+        return jsonify({"ok": True})
+    d = _vaccination_payload()
+    vals, e = _vaccination_values(d, base=row)
+    if e:
+        return e
+    doc_id, e = _vaccination_document(
+        conn, row["member_id"], d, row["document_id"],
+        vals["vaccine_name"], vals["date_given"])
+    if e:
+        return e
+    vals["document_id"] = doc_id
+    vals["updated_at"] = now_iso()
+    sql = ", ".join("%s=?" % k for k in vals)
+    conn.execute("UPDATE vaccinations SET %s WHERE id=?" % sql,
+                 list(vals.values()) + [vaccination_id])
+    conn.commit()
+    out = conn.execute("SELECT * FROM vaccinations WHERE id=?",
+                       (vaccination_id,)).fetchone()
+    return jsonify(vaccination_obj(conn, out))
+
+
 # --------------------------------------------------------------------------
 # Documents
 # --------------------------------------------------------------------------
@@ -3259,6 +3501,9 @@ def api_document_item(document_id):
                 p.unlink()
         except OSError:
             pass
+        conn.execute(
+            "UPDATE vaccinations SET document_id=NULL WHERE document_id=?",
+            (document_id,))
         conn.execute("DELETE FROM documents WHERE id=?", (document_id,))
         conn.commit()
         return jsonify({"ok": True})
@@ -3687,6 +3932,15 @@ def api_reminders():
                    "%s: %s test due" % (names.get(r["member_id"], ""),
                                          r["test_name"]),
                    r["next_due"], member_id=r["member_id"])
+        for r in conn.execute(
+                "SELECT * FROM vaccinations"
+                " WHERE next_due_date IS NOT NULL"
+                + (" AND member_id IN (%s)" + _VACCINATION_LATEST) % marks,
+                member_ids).fetchall():
+            bucket("vaccination",
+                   "%s: %s vaccination due"
+                   % (names.get(r["member_id"], ""), r["vaccine_name"]),
+                   r["next_due_date"], member_id=r["member_id"])
         for r in conn.execute(
                 "SELECT * FROM doctor_visits WHERE next_visit IS NOT NULL"
                 " AND member_id IN (%s)" % marks, member_ids).fetchall():
@@ -4187,6 +4441,27 @@ def _digest_lines(conn, member_ids, include_pets):
                          % (names.get(r["member_id"], ""), r["test_name"],
                             r["next_due"]))
         for r in conn.execute(
+                "SELECT * FROM vaccinations"
+                " WHERE next_due_date IS NOT NULL"
+                + (" AND member_id IN (%s)" + _VACCINATION_LATEST) % marks,
+                list(member_ids)).fetchall():
+            due = parse_date(r["next_due_date"])
+            if not due:
+                continue
+            days = (due - today_local()).days
+            if days < 0:
+                when = "overdue (due %s)" % r["next_due_date"]
+            elif days == 0:
+                when = "due today"
+            elif days in (1, 7):
+                when = "due in %d day%s (%s)" % (
+                    days, "" if days == 1 else "s", r["next_due_date"])
+            else:
+                continue
+            lines.append("- %s: %s vaccination %s"
+                         % (names.get(r["member_id"], ""),
+                            r["vaccine_name"], when))
+        for r in conn.execute(
                 "SELECT * FROM doctor_visits WHERE next_visit IS NOT NULL"
                 " AND next_visit<=? AND member_id IN (%s)" % marks,
                 [today_s] + list(member_ids)).fetchall():
@@ -4647,6 +4922,23 @@ def api_search():
             " OR dv.advice LIKE ? ESCAPE '\\'"
             " OR dv.speciality LIKE ? ESCAPE '\\')"
             " ORDER BY dv.visit_date DESC LIMIT 10" % marks,
+            member_ids + [like, like, like, like])])
+        add("vaccinations", [{
+            "title": "%s vaccination" % r["vaccine_name"],
+            "subtitle": "%s · %s%s" % (
+                r["member_name"], r["dose_label"] or "dose",
+                (" · next due " + r["next_due_date"])
+                if r["next_due_date"] else ""),
+            "date": r["date_given"], "member_id": r["member_id"],
+            "tab": "vaccinations",
+        } for r in conn.execute(
+            "SELECT vc.*, mb.name AS member_name FROM vaccinations vc"
+            " JOIN members mb ON mb.id=vc.member_id"
+            " WHERE vc.member_id IN (%s) AND (vc.vaccine_name LIKE ?"
+            " ESCAPE '\\' OR vc.hospital LIKE ? ESCAPE '\\'"
+            " OR vc.batch_no LIKE ? ESCAPE '\\'"
+            " OR vc.notes LIKE ? ESCAPE '\\')"
+            " ORDER BY vc.date_given DESC LIMIT 10" % marks,
             member_ids + [like, like, like, like])])
         add("documents", [{
             "title": r["title"] or r["original_name"] or "Document",

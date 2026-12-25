@@ -1066,4 +1066,157 @@ r = client.post("/api/login", json={"username": "father",
 check("re-enabled login works", r.status_code == 200)
 client.post("/api/logout")
 
+
+# ---- human vaccinations: CRUD, due logic, integrations ----
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+_vtoday = datetime.date.today()
+def _vdays(n):
+    return (_vtoday + datetime.timedelta(days=n)).isoformat()
+check("vaccinations start empty",
+      client.get(f"/api/members/{father}/vaccinations")
+      .get_json()["vaccinations"] == [])
+r = client.post(f"/api/members/{father}/vaccinations", json={
+    "vaccine_name": "Influenza (flu)", "dose_label": "Annual",
+    "date_given": _vdays(-370), "next_due_date": _vdays(-5),
+    "hospital": "City Hospital", "batch_no": "FLU-123"})
+flu = r.get_json()
+check("vaccination create overdue", r.status_code == 201
+      and flu["status"] == "overdue" and flu["days_until_due"] == -5,
+      r.get_data(as_text=True))
+r = client.post(f"/api/members/{father}/vaccinations", json={
+    "vaccine_name": "Tetanus / TT", "dose_label": "Booster",
+    "date_given": _vdays(-30), "next_due_date": _vdays(3)})
+tt = r.get_json()
+check("vaccination due soon", r.status_code == 201
+      and tt["status"] == "due_soon" and tt["days_until_due"] == 3)
+check("vaccination validation name", client.post(
+    f"/api/members/{father}/vaccinations",
+    json={"date_given": _vdays(0)}).status_code == 400)
+check("vaccination validation date", client.post(
+    f"/api/members/{father}/vaccinations",
+    json={"vaccine_name": "MMR"}).status_code == 400)
+check("vaccination validation due before given", client.post(
+    f"/api/members/{father}/vaccinations", json={
+        "vaccine_name": "MMR", "date_given": _vdays(0),
+        "next_due_date": _vdays(-1)}).status_code == 400)
+dash = client.get("/api/dashboard").get_json()
+check("dashboard vaccination alert + counts",
+      any(a["kind"] == "vaccination" and a["member_id"] == father
+          and "Influenza" in a["text"] and a.get("tab") == "vaccinations"
+          for a in dash["alerts"])
+      and [m for m in dash["members"] if m["id"] == father][0]
+          ["vaccination_overdue"] == 1)
+rem = client.get("/api/reminders").get_json()
+check("reminder centre vaccination overdue + upcoming",
+      any(x["kind"] == "vaccination" and "Influenza" in x["text"]
+          for x in rem["overdue"])
+      and any(x["kind"] == "vaccination" and "Tetanus" in x["text"]
+              for x in rem["upcoming"]))
+_conn = fhc.connect()
+try:
+    _lines = fhc._digest_lines(_conn, [father], include_pets=False)
+finally:
+    _conn.close()
+check("telegram digest vaccination overdue line",
+      any("Influenza" in x and "overdue" in x for x in _lines),
+      str(_lines))
+srch = client.get("/api/search?q=influenza").get_json()["groups"]
+check("search finds vaccination",
+      any(x["tab"] == "vaccinations" and x["member_id"] == father
+          for x in srch.get("vaccinations", [])), str(srch))
+# certificate upload creates + links a document
+r = client.post(f"/api/members/{father}/vaccinations",
+                data={"vaccine_name": "Hepatitis B",
+                      "dose_label": "Dose 1", "date_given": _vdays(-10),
+                      "next_due_date": _vdays(20),
+                      "file": (io.BytesIO(pdf_bytes), "hep-cert.pdf")},
+                content_type="multipart/form-data")
+hep = r.get_json()
+check("vaccination certificate upload linked", r.status_code == 201
+      and hep["document_id"] and "Hepatitis B" in hep["document_title"],
+      r.get_data(as_text=True))
+fdocs = client.get(f"/api/documents?member_id={father}").get_json()["documents"]
+check("certificate in documents list",
+      any(d["id"] == hep["document_id"]
+          and d["doc_type"] == "Vaccination certificate" for d in fdocs))
+# link existing document + reject other member's document
+r = client.put(f"/api/vaccinations/{tt['id']}",
+               json={"document_id": fdocs[0]["id"]})
+check("vaccination link existing document", r.status_code == 200
+      and r.get_json()["document_id"] == fdocs[0]["id"])
+check("vaccination link other member document blocked",
+      client.put(f"/api/vaccinations/{tt['id']}",
+                 json={"document_id": mother_doc["id"]}).status_code == 403)
+# edit/update
+r = client.put(f"/api/vaccinations/{tt['id']}", json={
+    "hospital": "Govt PHC", "batch_no": "TT-9", "notes": "mild fever"})
+check("vaccination edit", r.status_code == 200
+      and r.get_json()["hospital"] == "Govt PHC"
+      and r.get_json()["batch_no"] == "TT-9"
+      and r.get_json()["vaccine_name"] == "Tetanus / TT")
+check("vaccination edit validation", client.put(
+    f"/api/vaccinations/{tt['id']}",
+    json={"next_due_date": _vdays(-60)}).status_code == 400)
+# booster done: new entry clears old overdue alert (latest-per-vaccine)
+r = client.post(f"/api/members/{father}/vaccinations", json={
+    "vaccine_name": "Influenza (flu)", "dose_label": "Annual",
+    "date_given": _vdays(0), "next_due_date": _vdays(365)})
+check("booster entry saved", r.status_code == 201
+      and r.get_json()["status"] == "upcoming")
+dash = client.get("/api/dashboard").get_json()
+check("booster clears overdue alert",
+      not any(a["kind"] == "vaccination" and "Influenza" in a["text"]
+              for a in dash["alerts"])
+      and [m for m in dash["members"] if m["id"] == father][0]
+          ["vaccination_overdue"] == 0)
+vlist = client.get(f"/api/members/{father}/vaccinations").get_json()["vaccinations"]
+check("vaccination history kept + sorted",
+      len(vlist) == 4
+      and vlist[0]["next_due_date"] == _vdays(-5), str(vlist))
+# member-role blocks
+client.post("/api/logout")
+client.post("/api/login", json={"username": "father",
+                                "password": "fatherpass2"})
+check("member sees own vaccinations", client.get(
+    f"/api/members/{father}/vaccinations").status_code == 200)
+check("member cannot list other vaccinations", client.get(
+    f"/api/members/{mother}/vaccinations").status_code == 403)
+check("member cannot add other vaccination", client.post(
+    f"/api/members/{mother}/vaccinations", json={
+        "vaccine_name": "MMR", "date_given": _vdays(0)}).status_code == 403)
+mother_vax = None
+client.post("/api/logout")
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+mother_vax = client.post(f"/api/members/{mother}/vaccinations", json={
+    "vaccine_name": "Typhoid", "dose_label": "Dose 1",
+    "date_given": _vdays(-100), "next_due_date": _vdays(995)}).get_json()
+client.post("/api/logout")
+client.post("/api/login", json={"username": "father",
+                                "password": "fatherpass2"})
+check("member cannot edit other vaccination", client.put(
+    f"/api/vaccinations/{mother_vax['id']}",
+    json={"notes": "Hacked"}).status_code == 403)
+check("member cannot remove other vaccination", client.delete(
+    f"/api/vaccinations/{mother_vax['id']}").status_code == 403)
+r = client.put(f"/api/vaccinations/{hep['id']}",
+               json={"notes": "own edit ok"})
+check("member can edit own vaccination", r.status_code == 200
+      and r.get_json()["notes"] == "own edit ok")
+client.post("/api/logout")
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+# remove + document unlink on document delete
+check("vaccination remove", client.delete(
+    f"/api/vaccinations/{mother_vax['id']}").status_code == 200
+    and client.delete(
+        f"/api/vaccinations/{mother_vax['id']}").status_code == 404)
+check("certificate document delete unlinks vaccination",
+      client.delete(f"/api/documents/{hep['document_id']}").status_code == 200
+      and [v for v in client.get(f"/api/members/{father}/vaccinations")
+           .get_json()["vaccinations"] if v["id"] == hep["id"]][0]
+          ["document_id"] is None)
+client.post("/api/logout")
+
 print(f"\nALL {len(PASS)} CHECKS PASSED")

@@ -485,7 +485,7 @@ async function doLogout(){
 /* ============================== Home ============================== */
 function alertHTML(a){
   const lvl=a.level==="red"||a.level==="high"||a.level==="danger"?"red":(a.level==="info"?"info":"amber");
-  const act=a.member_id?`data-act="open-member" data-id="${esc(a.member_id)}" style="cursor:pointer"`:
+  const act=a.member_id?`data-act="open-member-tab" data-id="${esc(a.member_id)}" data-tab="${esc(a.tab||"overview")}" style="cursor:pointer"`:
             a.pet_id?`data-act="open-pet" data-id="${esc(a.pet_id)}" style="cursor:pointer"`:"";
   return `<div class="alert ${lvl}" ${act}>${lvl==="red"?"🚨":lvl==="info"?"ℹ️":"⚠️"} ${esc(a.text)}</div>`;
 }
@@ -578,6 +578,7 @@ async function renderElderHome(main){
       <button class="btn" data-act="open-member-tab" data-id="${esc(myMemberId())}" data-tab="reports">🧪 My Reports</button>
       <button class="btn" data-act="open-member-tab" data-id="${esc(myMemberId())}" data-tab="vitals">❤️ Add BP / Sugar</button>
       <button class="btn ghost" data-act="emergency" data-id="${esc(myMemberId())}">🆘 Emergency Card</button>
+      <button class="btn ghost" data-act="open-member-tab" data-id="${esc(myMemberId())}" data-tab="vaccinations">💉 My Vaccines</button>
       <button class="btn ghost" data-act="open-member" data-id="${esc(myMemberId())}">👤 My Profile</button>
     </div>
     <p class="small" style="text-align:center;margin-top:1rem">Need help? Ask a family member, or turn off Elder Mode in More.</p>
@@ -605,23 +606,25 @@ function pickMemberThen(title,cb){
 /* ============================== Member ============================== */
 const MEMBER_TABS=[
   ["overview","Overview"],["reports","Reports"],["vitals","Vitals"],["medicines","Medicines"],
-  ["visits","Visits"],["timeline","Timeline"],["documents","Documents"],["more","More"],
+  ["vaccinations","Vaccines"],["visits","Visits"],["timeline","Timeline"],["documents","Documents"],["more","More"],
 ];
 async function memberData(id){
   const key="m"+id;
   if(state.cache[key]) return state.cache[key];
-  const [reports,vitals,medicines,visits,testDues,parameters]=await Promise.all([
+  const [reports,vitals,medicines,visits,testDues,parameters,vaccinations]=await Promise.all([
     api(`/api/members/${id}/reports`).catch(()=>[]),
     api(`/api/members/${id}/vitals`).catch(()=>({vitals:[],averages:{}})),
     api(`/api/members/${id}/medicines`).catch(()=>[]),
     api(`/api/members/${id}/visits`).catch(()=>[]),
     api(`/api/members/${id}/test-dues`).catch(()=>[]),
     api(`/api/members/${id}/parameters`).catch(()=>[]),
+    api(`/api/members/${id}/vaccinations`).catch(()=>[]),
   ]);
   const unwrap=(v,k)=>Array.isArray(v)?v:((v&&v[k])||[]);
   const data={reports:unwrap(reports,"reports"),vitals:vitals||{vitals:[],averages:{}},
     medicines:unwrap(medicines,"medicines"),visits:unwrap(visits,"visits"),
-    testDues:unwrap(testDues,"test_dues"),parameters:unwrap(parameters,"parameters")};
+    testDues:unwrap(testDues,"test_dues"),parameters:unwrap(parameters,"parameters"),
+    vaccinations:unwrap(vaccinations,"vaccinations")};
   state.cache[key]=data;return data;
 }
 async function renderMember(main,id){
@@ -644,6 +647,7 @@ async function renderMember(main,id){
   else if(tab==="reports") renderReportsTab(body,m,data);
   else if(tab==="vitals") renderVitalsTab(body,m,data);
   else if(tab==="medicines") renderMedicinesTab(body,m,data);
+  else if(tab==="vaccinations") renderVaccinationsTab(body,m,data);
   else if(tab==="visits") renderVisitsTab(body,m,data);
   else if(tab==="timeline") body.innerHTML=timelineHTML(m,data);
   else if(tab==="documents") await renderDocuments(body,{member_id:id});
@@ -722,6 +726,11 @@ function memberOverviewHTML(m,data){
       <span>${(x.timings||[]).map(t=>`<span class="chip">${esc(t)}</span>`).join("")}</span></span>
       ${editRemoveBtns("edit-medicine","del-medicine",x.id,`data-mid="${esc(m.id)}"`,x.name)}</div>`;}).join("")
       :`<p class="muted">No current medicines.</p>`}</div>
+  <div class="card"><div class="row between"><h3 style="margin:0">💉 Vaccinations</h3>
+    <span class="row"><button class="btn ghost sm" data-act="member-tab" data-tab="vaccinations">All vaccines</button>
+    <button class="btn ghost sm" data-act="add-vaccination" data-id="${esc(m.id)}">＋ Add</button></span></div>
+    ${vaccinationSummaryHTML(m,data)}
+  </div>
   <div class="card"><div class="row between"><h3 style="margin:0">Tests due</h3>
     <button class="btn ghost sm" data-act="add-testdue" data-id="${esc(m.id)}">＋ Add</button></div>
     ${dues.length?dues.map(td=>testDueHTML(td,true,m.id)).join(""):`<p class="muted">No tests due. Add repeat tests like HbA1c every 3 months.</p>`}
@@ -798,6 +807,11 @@ async function renderPrint(main,r){
       ${latestVals.map(v=>`<tr class="${v.flag?"abn":""}"><td class="test-name">${esc(v.display_name||v.parameter)}</td><td class="b">${labVal(v)}</td><td>${esc(v.unit||"")}</td>
       <td>${v.result_type==="text"?"Negative":(v.ref_low!=null||v.ref_high!=null?`${v.ref_low!=null?num(v.ref_low):""} – ${v.ref_high!=null?num(v.ref_high):""}`:"—")}</td>
       <td class="flag-${esc(v.flag||"")}">${labFlagLabel(v)}</td></tr>`).join("")}</table>`:`<p>No lab reports recorded.</p>`}
+    <h2>Vaccination status</h2>
+    ${latestVaccinations(data).length?`<table><tr><th>Vaccine</th><th>Dose</th><th>Last given</th><th>Next due</th></tr>
+      ${latestVaccinations(data).map(v=>`<tr><td><b>${esc(v.vaccine_name)}</b></td><td>${esc(v.dose_label||"—")}</td>
+      <td>${esc(fmtDate(v.date_given))}</td><td>${v.next_due_date?esc(fmtDate(v.next_due_date))+(v.status==="overdue"?" (overdue)":""):"—"}</td></tr>`).join("")}</table>`
+      :`<p>No vaccinations recorded.</p>`}
     <h2>Recent doctor visits</h2>
     ${data.visits.length?`<table><tr><th>Date</th><th>Doctor / Hospital</th><th>Reason</th><th>Notes</th></tr>
       ${[...data.visits].sort((a,b)=>String(b.visit_date||b.date).localeCompare(String(a.visit_date||a.date))).slice(0,6).map(v=>
@@ -1658,6 +1672,180 @@ function editMedicineModal(memberId,med){
   wireMedicineForm(memberId,med.id);
 }
 
+
+/* ============================== Human vaccinations ============================== */
+const HUMAN_VACCINES=["Influenza (flu)","Tetanus / TT","Td","Tdap","DPT","Hepatitis A","Hepatitis B",
+  "Typhoid","Pneumococcal","Shingles (RZV)","COVID-19","HPV","MMR","Varicella (chickenpox)",
+  "Rabies","Yellow fever","Meningococcal","Polio / IPV","Rotavirus","Japanese encephalitis (JE)"];
+const VACCINE_INTERVALS=[[/influenza|flu/i,12,"flu is usually yearly"],
+  [/tetanus|\btt\b|\btd\b|tdap/i,120,"tetanus/Td booster is usually every 10 years"],
+  [/typhoid/i,36,"typhoid booster is usually every 3 years"]];
+function suggestedNextDue(name,dateGiven){
+  if(!name||!dateGiven)return null;
+  const hit=VACCINE_INTERVALS.find(([re])=>re.test(name));
+  if(!hit)return null;
+  const d=new Date(String(dateGiven).slice(0,10)+"T00:00:00");
+  if(isNaN(d))return null;
+  d.setMonth(d.getMonth()+hit[1]);
+  return d.toISOString().slice(0,10);
+}
+function vaccinationName(v){return (v.vaccine_name||"Vaccine")+(v.dose_label?" · "+v.dose_label:"");}
+function vaccinationStatus(v){
+  if(v.status)return v.status;
+  if(!v.next_due_date)return "no_due";
+  const t=todayStr();
+  if(v.next_due_date<t)return "overdue";
+  const soon=new Date();soon.setDate(soon.getDate()+30);
+  return v.next_due_date<=soon.toISOString().slice(0,10)?"due_soon":"upcoming";
+}
+function vaccinationBadge(v){
+  const st=vaccinationStatus(v);
+  if(st==="overdue")return `<span class="chip red">Overdue · due ${esc(fmtDate(v.next_due_date))}</span>`;
+  if(st==="due_soon")return `<span class="chip amber">Due soon · ${esc(fmtDate(v.next_due_date))}</span>`;
+  if(st==="upcoming")return `<span class="chip">Next due ${esc(fmtDate(v.next_due_date))}</span>`;
+  return `<span class="chip green">No booster due recorded</span>`;
+}
+function latestVaccinations(data){
+  const byName={};
+  [...(data.vaccinations||[])].sort((a,b)=>
+    String(a.date_given).localeCompare(String(b.date_given))||a.id-b.id)
+    .forEach(v=>{byName[String(v.vaccine_name||"").toLowerCase()]=v;});
+  return Object.values(byName).sort((a,b)=>
+    String(a.next_due_date||"9999").localeCompare(String(b.next_due_date||"9999")));
+}
+function vaccinationSummaryHTML(m,data){
+  const latest=latestVaccinations(data);
+  if(!latest.length)return `<p class="muted">No vaccinations recorded yet. Add flu, tetanus, hepatitis and other vaccines with booster due dates.</p>`;
+  const overdue=latest.filter(v=>vaccinationStatus(v)==="overdue");
+  const next=latest.find(v=>v.next_due_date);
+  return `${overdue.length?`<div class="alert red">🚨 ${overdue.length} vaccination${overdue.length===1?"":"s"} overdue: ${overdue.map(v=>esc(v.vaccine_name)).join(", ")}</div>`:""}
+    <div class="kv"><span class="muted">Vaccines recorded</span><span class="b">${latest.length} (${(data.vaccinations||[]).length} dose${(data.vaccinations||[]).length===1?"":"s"})</span></div>
+    <div class="kv"><span class="muted">Next due</span><span class="b">${next?esc(next.vaccine_name)+" · "+esc(fmtDate(next.next_due_date)):"—"}</span></div>
+    ${latest.slice(0,4).map(v=>{regRow("vaccination",v);return `<div class="kv"><span><b>${esc(v.vaccine_name)}</b> <span class="small">${esc(v.dose_label||"")} · given ${esc(fmtDate(v.date_given))}</span></span>
+      <span class="row">${vaccinationBadge(v)}${editRemoveBtns("vaccination-edit","vaccination-del",v.id,`data-mid="${esc(m.id)}"`,vaccinationName(v))}</span></div>`;}).join("")}`;
+}
+function vaccinationRowHTML(v,memberId,showBooster){
+  regRow("vaccination",v);
+  return `<div class="row between" style="padding:.65rem 0;border-bottom:1px solid var(--line);align-items:flex-start">
+    <div class="grow">
+      <span class="b">💉 ${esc(v.vaccine_name)}</span>${v.dose_label?` <span class="chip">${esc(v.dose_label)}</span>`:""}
+      <div class="small">Given ${esc(fmtDate(v.date_given))}${v.hospital?" · "+esc(v.hospital):""}${v.batch_no?" · Batch "+esc(v.batch_no):""}</div>
+      ${v.notes?`<div class="small">${esc(v.notes)}</div>`:""}
+      <div style="margin-top:.3rem">${vaccinationBadge(v)}
+      ${v.document_id?`<a class="btn ghost sm" href="/api/documents/${esc(v.document_id)}/file" target="_blank" rel="noopener" title="Open certificate for ${esc(vaccinationName(v))}">📄 Certificate</a>`:""}</div>
+    </div>
+    <span class="row-actions">
+      ${showBooster?`<button class="btn ghost sm" data-act="vaccination-booster" data-id="${esc(v.id)}" data-mid="${esc(memberId)}" title="Mark ${esc(v.vaccine_name)} booster done">✓ Booster done</button>`:""}
+      ${editRemoveBtns("vaccination-edit","vaccination-del",v.id,`data-mid="${esc(memberId)}"`,vaccinationName(v))}
+    </span>
+  </div>`;
+}
+function renderVaccinationsTab(body,m,data){
+  const all=data.vaccinations||[];
+  const latest=latestVaccinations(data);
+  const due=latest.filter(v=>v.next_due_date);
+  const history=[...all].sort((a,b)=>String(b.date_given).localeCompare(String(a.date_given))||b.id-a.id);
+  const overdue=due.filter(v=>vaccinationStatus(v)==="overdue").length;
+  const soon=due.filter(v=>vaccinationStatus(v)==="due_soon").length;
+  body.innerHTML=`
+  <button class="btn block" data-act="add-vaccination" data-id="${esc(m.id)}">＋ Add Vaccination</button>
+  <div style="height:.85rem"></div>
+  ${all.length?`
+  <div class="card"><div class="row between"><h3 style="margin:0">Due / upcoming boosters</h3>
+    <span>${overdue?`<span class="chip red">${overdue} overdue</span>`:""} ${soon?`<span class="chip amber">${soon} due soon</span>`:""}</span></div>
+    ${due.length?due.map(v=>vaccinationRowHTML(v,m.id,true)).join("")
+      :`<p class="muted">No booster due dates recorded. Edit any vaccine below to add a next-due date and reminders will start.</p>`}
+    <p class="small">Telegram reminder 7 days and 1 day before the due date, plus overdue in the daily digest. Only the latest dose of each vaccine drives reminders.</p>
+  </div>
+  <div class="card"><h3 style="margin-top:0">Vaccination history (${history.length})</h3>
+    ${history.map(v=>vaccinationRowHTML(v,m.id,false)).join("")}
+  </div>`
+  :`<div class="card">${emptyHTML("💉","No vaccinations recorded","Add flu, tetanus/TT, hepatitis, typhoid and other vaccines. Set a next-due date to get booster reminders before they are overdue.")}</div>`}`;
+}
+async function vaccinationModal(memberId,existing,prefill){
+  const v=existing||prefill||{};
+  const m=memberById(memberId);
+  let docs=[];
+  try{const r=await api(`/api/documents?member_id=${encodeURIComponent(memberId)}`);
+    docs=(r&&r.documents)||[];}catch(e){}
+  const doses=["Dose 1","Dose 2","Dose 3","Dose 4","Booster","Annual"];
+  if(v.dose_label&&!doses.includes(v.dose_label))doses.push(v.dose_label);
+  openModal(modalHead((existing?"Edit vaccination":prefill?"Mark booster done":"Add vaccination")+(m?" — "+m.name:""))+`
+  <form id="vax-form">
+    <label>Vaccine</label>
+    <div>${HUMAN_VACCINES.slice(0,8).map(name=>
+      `<button type="button" class="chip tap vax-chip ${v.vaccine_name===name?"on":""}" data-v="${esc(name)}">${esc(name)}</button>`).join("")}</div>
+    <input name="vaccine_name" list="vax-names" required placeholder="Type or choose — custom name allowed" value="${esc(v.vaccine_name||"")}" autocomplete="off">
+    <datalist id="vax-names">${HUMAN_VACCINES.map(name=>`<option value="${esc(name)}"></option>`).join("")}</datalist>
+    <div class="grid2">
+      <div><label>Dose</label><select name="dose_label"><option value="">—</option>
+        ${doses.map(d=>`<option ${v.dose_label===d?"selected":""}>${esc(d)}</option>`).join("")}</select></div>
+      <div><label>Date given</label><input name="date_given" type="date" required value="${esc(String(v.date_given||todayStr()).slice(0,10))}"></div>
+    </div>
+    <label>Next due / booster date (optional)</label>
+    <input name="next_due_date" type="date" value="${esc(String(v.next_due_date||"").slice(0,10))}">
+    <div class="small" id="vax-hint"></div>
+    <div class="grid2">
+      <div><label>Hospital / clinic</label><input name="hospital" value="${esc(v.hospital||"")}" placeholder="City Hospital, Govt PHC…"></div>
+      <div><label>Batch no.</label><input name="batch_no" value="${esc(v.batch_no||"")}" placeholder="From certificate"></div>
+    </div>
+    <label>Notes</label><textarea name="notes" rows="2" placeholder="Reaction, brand, doctor advice…">${esc(v.notes||"")}</textarea>
+    <label>Certificate — upload new (optional)</label>
+    <input name="file" type="file" accept=".pdf,image/*">
+    ${docs.length?`<label>…or link an existing document</label>
+    <select name="document_id"><option value="">No certificate linked</option>
+      ${docs.map(d=>`<option value="${esc(d.id)}" ${String(v.document_id||"")===String(d.id)?"selected":""}>${esc(d.title||d.original_name||"Document")}${d.doc_date?" · "+esc(fmtDate(d.doc_date)):""}</option>`).join("")}
+    </select>`:`<input type="hidden" name="document_id" value="">`}
+    ${existing&&v.document_id?`<div class="small">Certificate currently linked${v.document_title?": "+esc(v.document_title):""}. Uploading a new file replaces the link; choosing “No certificate linked” unlinks it (document stays in Documents).</div>`:""}
+    <div style="height:.9rem"></div>
+    <button class="btn block" type="submit">${existing?"Save changes":prefill?"Save booster":"Save vaccination"}</button>
+  </form>`,true);
+  const form=$("#vax-form");
+  const nameIn=form.querySelector("[name=vaccine_name]"),
+        givenIn=form.querySelector("[name=date_given]"),
+        dueIn=form.querySelector("[name=next_due_date]"),
+        hint=$("#vax-hint");
+  let autoDue=!!(prefill&&prefill.next_due_date);
+  const suggest=()=>{
+    const hit=VACCINE_INTERVALS.find(([re])=>re.test(nameIn.value||""));
+    const sug=suggestedNextDue(nameIn.value,givenIn.value);
+    if(sug&&(!dueIn.value||autoDue)){dueIn.value=sug;autoDue=true;}
+    hint.textContent=sug?`Suggested next due ${fmtDate(sug)} — ${hit[2]}. Edit or clear it if your doctor advised differently.`:"";
+  };
+  nameIn.oninput=suggest;givenIn.onchange=suggest;
+  dueIn.oninput=()=>{autoDue=false;};
+  $$(".vax-chip",form).forEach(b=>b.onclick=()=>{
+    nameIn.value=b.dataset.v;
+    $$(".vax-chip",form).forEach(x=>x.classList.toggle("on",x===b));
+    suggest();});
+  if(!existing)suggest();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const d=formData(e.target);
+    const file=e.target.querySelector("[name=file]").files[0];
+    await guard(async()=>{
+      if(file){
+        const fd=new FormData();
+        ["vaccine_name","dose_label","date_given","next_due_date","hospital","batch_no","notes"]
+          .forEach(k=>fd.append(k,d[k]||""));
+        fd.append("file",file);
+        if(existing)await api(`/api/vaccinations/${existing.id}`,{method:"PUT",body:fd});
+        else await api(`/api/members/${memberId}/vaccinations`,{method:"POST",body:fd});
+      }else{
+        const payload={vaccine_name:d.vaccine_name,dose_label:d.dose_label||null,
+          date_given:d.date_given,next_due_date:d.next_due_date||null,
+          hospital:d.hospital||null,batch_no:d.batch_no||null,notes:d.notes||null,
+          document_id:d.document_id?Number(d.document_id):null};
+        if(existing)await api(`/api/vaccinations/${existing.id}`,{method:"PUT",body:payload});
+        else await api(`/api/members/${memberId}/vaccinations`,{method:"POST",body:payload});
+      }
+      toast(existing?"Vaccination updated ✓":prefill?"Booster saved ✓":"Vaccination saved ✓");
+      invalidate(memberId);await refreshDash();closeModal();
+      state.memberTab="vaccinations";go("member",{memberId});
+    },e.target.querySelector("button[type=submit]"),"Saving…").catch(()=>{});
+  };
+}
+
 /* ============================== Visits / test dues / timeline / documents ============================== */
 function visitName(v){return (v.doctor||"Doctor visit")+" · "+fmtDate(v.visit_date||v.date);}
 function renderVisitsTab(body,m,data){
@@ -1778,6 +1966,10 @@ function timelineHTML(m,data){
     if(milestone){regRow("vital",v);items.push({date:String(v.recorded_at).slice(0,10),ico:"❤️",title:vitalLabel(v),sub:"Vitals reading",
       btns:editRemoveBtns("vital-edit","vital-del",v.id,`data-mid="${esc(m.id)}"`,vitalLabel(v))});}
   });
+  (data.vaccinations||[]).forEach(v=>{regRow("vaccination",v);items.push({date:v.date_given,ico:"💉",
+    title:`${v.vaccine_name} vaccination${v.dose_label?" · "+v.dose_label:""}`,
+    sub:[v.hospital,v.next_due_date?"next due "+fmtDate(v.next_due_date):""].filter(Boolean).join(" · "),
+    btns:editRemoveBtns("vaccination-edit","vaccination-del",v.id,`data-mid="${esc(m.id)}"`,vaccinationName(v))});});
   data.testDues.filter(t=>t.done).forEach(t=>{regRow("testdue",t);items.push({date:t.last_done||t.done_date||t.due_date||t.next_due,ico:"✅",
     title:`Test done: ${t.title||t.test_name||"Test"}`,sub:"",
     btns:editRemoveBtns("testdue-edit","testdue-del",t.id,`data-mid="${esc(m.id)}"`,t.title||t.test_name||"test")});});
@@ -2484,9 +2676,10 @@ function renderMore(main){
   main.innerHTML=topbarHTML()+`<h1>More</h1>
     ${item("nav","🔔","Reminders"+(bell?` (${bell} pending)`:""),"Today's doses, overdue, adherence, Telegram",'data-nav="reminders"')}
     ${isAdmin()?item("nav","👨‍👩‍👧‍👦","Family Members","Add, edit, archive members and set their logins",'data-nav="members"'):""}
+    ${item("vaccines-shortcut","💉","Human Vaccines","Flu, tetanus, hepatitis, boosters due — add / edit / update")}
     ${item("nav","🐾","Pets","Vaccinations, deworming, vet visits, weight",'data-nav="pets"')}
     ${item("nav","📚","Medicine Database","Search all medicines, add custom ones",'data-nav="catalog"')}
-    ${item("nav","🔍","Search Everything","Tests, medicines, doctors, documents, pets",'data-nav="search"')}
+    ${item("nav","🔍","Search Everything","Tests, medicines, vaccines, doctors, documents, pets",'data-nav="search"')}
     <div class="card"><h3 style="margin-top:0">Display</h3>
       <div class="setting-row"><div><div class="b">🌙 Dark mode</div><div class="small">Easier on eyes at night</div></div>
         <label class="switch" style="margin:0"><input type="checkbox" id="set-dark" ${darkOn()?"checked":""}><span class="track"></span></label></div>
@@ -2605,7 +2798,7 @@ async function renderSearch(main){
   let timer=null,seq=0;
   const labels={members:"👨‍👩‍👧‍👦 Members",lab:"🧪 Lab results",medicines:"💊 Medicines",
     catalog:"📚 Medicine database",visits:"🩺 Doctor visits",documents:"📄 Documents",
-    vitals:"❤️ Vitals notes",pets:"🐶 Pets"};
+    vitals:"❤️ Vitals notes",vaccinations:"💉 Vaccinations",pets:"🐶 Pets"};
   async function run(){
     const q=input.value.trim(),my=++seq;
     if(q.length<2){box.innerHTML=`<div class="card">${emptyHTML("🔍","Keep typing","At least 2 letters.")}</div>`;return;}
@@ -3092,6 +3285,33 @@ document.addEventListener("click",async e=>{
       case "stock":
         await api(`/api/medicines/${id}/stock`,{method:"POST",body:{delta:Number(el.dataset.delta)}});
         invalidate(mid);await refreshDash();render();break;
+      case "vaccines-shortcut":
+        pickMemberThen("Vaccines for whom?",memberId=>{
+          state.memberTab="vaccinations";go("member",{memberId});});
+        break;
+      case "add-vaccination": vaccinationModal(id,null);break;
+      case "vaccination-edit": {
+        let v=getRow("vaccination",id);
+        if(!v&&mid){const data=await memberData(mid);
+          v=(data.vaccinations||[]).find(x=>String(x.id)===String(id));}
+        if(v)vaccinationModal(mid||v.member_id,v);
+        else toast("Vaccination not loaded — reopen Vaccines and try again",true);
+        break;}
+      case "vaccination-booster": {
+        let v=getRow("vaccination",id);
+        if(!v&&mid){const data=await memberData(mid);
+          v=(data.vaccinations||[]).find(x=>String(x.id)===String(id));}
+        if(v)vaccinationModal(mid||v.member_id,null,{
+          vaccine_name:v.vaccine_name,dose_label:"Booster",
+          date_given:todayStr(),hospital:v.hospital||"",
+          next_due_date:suggestedNextDue(v.vaccine_name,todayStr())||""});
+        else toast("Vaccination not loaded — reopen Vaccines and try again",true);
+        break;}
+      case "vaccination-del": {
+        const v=getRow("vaccination",id);
+        if(!await confirmDlg("Remove vaccination?",`Remove ${v?"“"+vaccinationName(v)+"” given "+fmtDate(v.date_given):"this vaccination record"}? The linked certificate document (if any) stays in Documents. This cannot be undone.`,"Remove"))break;
+        await api(`/api/vaccinations/${id}`,{method:"DELETE"});
+        toast("Vaccination removed");invalidate(mid);await refreshDash();render();break;}
       case "add-visit": addVisitModal(id);break;
       case "visit-edit": {
         let v=getRow("visit",id);
