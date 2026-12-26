@@ -14,6 +14,18 @@ services:
       SECRET_KEY: ${SECRET_KEY:-change-me-long-random}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     restart: unless-stopped
+    # Hardening: app process runs as non-root user fhc (entrypoint drops
+    # privileges after fixing data-volume ownership). Read-only rootfs;
+    # only ./data (bind mount) and /tmp are writable.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1536m
+    cpus: 2.0
+    # SECURITY: never port-forward 8090 to the internet. Access on home
+    # LAN or via Tailscale (encrypted) only.
 
 x-casaos:
   architectures:

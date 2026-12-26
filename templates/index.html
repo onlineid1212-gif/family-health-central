@@ -276,6 +276,23 @@ function confirmDlg(title,body,okLabel){
     $("#cf-yes").onclick=()=>{closeModal();resolve(true);};
   });
 }
+function typedConfirmDlg(title,body,expected,okLabel){
+  return new Promise(resolve=>{
+    openModal(`<div class="modal-head"><h2>${esc(title)}</h2></div>
+      <p>${esc(body)}</p>
+      <label>Type <b>${esc(expected)}</b> exactly to confirm</label>
+      <input id="cf-typed" autocomplete="off">
+      <div class="row" style="margin-top:1rem">
+        <button class="btn plain grow" id="cf-no">Cancel</button>
+        <button class="btn danger grow" id="cf-yes" disabled>${esc(okLabel||"Remove")}</button>
+      </div>`);
+    const input=$("#cf-typed"),yes=$("#cf-yes");
+    input.oninput=()=>{yes.disabled=input.value.trim()!==expected;};
+    $("#cf-no").onclick=()=>{closeModal();resolve(null);};
+    yes.onclick=()=>{const v=input.value.trim();closeModal();resolve(v);};
+    input.focus();
+  });
+}
 function openModal(html,wide){
   const m=$("#modal");m.className=wide?"wide":"";m.innerHTML=html;
   $("#modal-wrap").classList.add("open");m.scrollTop=0;
@@ -435,7 +452,7 @@ function renderSetup(main){
       <form id="setup-form">
         <label>Your name (admin)</label><input name="admin_name" required autocomplete="name" placeholder="e.g. Papa">
         <label>Username</label><input name="username" required autocomplete="username" placeholder="e.g. admin">
-        <label>Password</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
+        <label>Password (at least 10 characters)</label><input name="password" type="password" required minlength="10" autocomplete="new-password">
         <label>Confirm password</label><input name="password2" type="password" required autocomplete="new-password">
         <div style="height:.9rem"></div>
         <button class="btn block" type="submit">Create admin account</button>
@@ -2576,7 +2593,7 @@ async function renderTelegramBox(el){
   const members=st.members||visibleMembers().map(m=>({member_id:m.id,name:m.name,connected:!!m.telegram_connected}));
   el.innerHTML=`
     <p>${st.configured?`<span class="chip green">Bot configured ✓</span>`:`<span class="chip amber">Bot not configured yet</span>`}</p>
-    <p class="small">Telegram sends dose reminders with <b>Taken / Snooze</b> buttons to each member's phone — works even when this app is closed. Health data itself stays on your ZimaOS; only reminder text goes to Telegram.</p>
+    <p class="small">Telegram sends dose reminders with <b>Taken / Snooze / Skip</b> buttons — to each member's own phone, to one central phone for the whole family, or both. Works even when this app is closed. Health data itself stays on your ZimaOS; only reminder text goes to Telegram.</p>
     ${isAdmin()?`
       <form id="tg-token-form">
         <label>${st.configured?"Replace bot token":"Bot token (from @BotFather)"}</label>
@@ -2587,6 +2604,20 @@ async function renderTelegramBox(el){
           ${st.configured?`<button class="btn plain" type="button" id="tg-token-del">Remove token</button>`:""}
         </div>
       </form>`:`<p class="small">Ask the admin to configure the Telegram bot.</p>`}
+    <h3>📬 Central Telegram — all reminders on one phone</h3>
+    ${isAdmin()?`
+    <p class="small">Connect <b>one</b> Telegram account to receive <b>every</b> family reminder: all members' medicine doses (with Taken / Snooze / Skip buttons for anyone), missed doses, test dues, vaccine boosters, pet dues and custom reminders. Members can still connect their own Telegram below and get their own copy too — the same phone never gets a reminder twice.</p>
+    <p>${st.central&&st.central.connected?`<span class="chip green">Central connected ✓</span>`:`<span class="chip grey">Central not connected</span>`}
+       ${st.central&&st.central.enabled?`<span class="chip green">On</span>`:`<span class="chip grey">Off</span>`}</p>
+    <div class="setting-row"><div><div class="b">Central Telegram</div><div class="small">Send all family reminders to the central phone</div></div>
+      <label class="switch" style="margin:0"><input type="checkbox" id="tg-central-on" ${st.central&&st.central.enabled?"checked":""}><span class="track"></span></label></div>
+    <div class="row" style="margin-top:.7rem;flex-wrap:wrap">
+      ${st.configured?`<button class="btn ghost sm" id="tg-central-code">${st.central&&st.central.connected?"Reconnect central phone":"Connect central phone"}</button>`:""}
+      ${st.central&&st.central.connected?`<button class="btn ghost sm" id="tg-central-test">Send test message</button>
+      <button class="btn plain sm" id="tg-central-del">Disconnect central</button>`:""}
+    </div>
+    ${st.configured?"":`<p class="small">Save the bot token above first, then connect the central phone.</p>`}
+    `:`<p class="small">${st.central&&st.central.enabled&&st.central.connected?"Central Telegram is on — the admin's phone also receives all family reminders. You can still connect your own Telegram below.":"Ask the admin to set up Central Telegram if one phone should receive all family reminders."}</p>`}
     <h3>Members</h3>
     ${members.length?members.map(m=>`<div class="row between" style="padding:.55rem 0;border-bottom:1px solid var(--line)">
       <span class="b">${esc(m.name)}</span>
@@ -2608,6 +2639,47 @@ async function renderTelegramBox(el){
     try{await api("/api/telegram/token",{method:"DELETE"});toast("Token removed");renderTelegramBox(el);}
     catch(e){toast(e.message,true);}
   };
+  const centralOn=$("#tg-central-on",el);
+  if(centralOn) centralOn.onchange=async()=>{
+    try{
+      await api("/api/telegram/central",{method:"PUT",body:{enabled:centralOn.checked}});
+      toast(centralOn.checked?"Central Telegram on ✓":"Central Telegram off");
+      renderTelegramBox(el);
+    }catch(e){toast(e.message,true);renderTelegramBox(el);}
+  };
+  const centralCode=$("#tg-central-code",el);
+  if(centralCode) centralCode.onclick=()=>centralTelegramCodeModal(el);
+  const centralTest=$("#tg-central-test",el);
+  if(centralTest) centralTest.onclick=async()=>{
+    await guard(async()=>{
+      await api("/api/telegram/central/test",{method:"POST"});
+      toast("Test message sent to central phone ✓");
+    },centralTest,"Sending…").catch(()=>{});
+  };
+  const centralDel=$("#tg-central-del",el);
+  if(centralDel) centralDel.onclick=async()=>{
+    if(!await confirmDlg("Disconnect Central Telegram?","The central phone will stop receiving all family reminders. Members' own Telegram connections keep working.","Disconnect"))return;
+    try{await api("/api/telegram/central",{method:"DELETE"});toast("Central Telegram disconnected");renderTelegramBox(el);}
+    catch(e){toast(e.message,true);}
+  };
+}
+async function centralTelegramCodeModal(boxEl){
+  openModal(modalHead("Connect Central Telegram")+loadingHTML("Generating code…"));
+  try{
+    const r=await api("/api/telegram/central/connect-code",{method:"POST"});
+    openModal(modalHead("Connect Central Telegram")+`
+      <p>On the <b>one phone that should receive ALL family reminders</b>:</p>
+      <ol>
+        <li>Open Telegram and search for your family bot.</li>
+        <li>Tap <b>Start</b>.</li>
+        <li>Send this code to the bot:</li>
+      </ol>
+      <div style="text-align:center;font-size:2rem;font-weight:800;letter-spacing:.15em;background:var(--teal-bg);border:2px dashed var(--teal);border-radius:14px;padding:1rem">${esc(r.code||"")}</div>
+      ${r.instructions?`<p class="small">${esc(r.instructions)}</p>`:""}
+      <p class="small">The code is one-time. After connecting, every member's dose reminders arrive here with Taken / Snooze / Skip buttons, plus the daily family digest. Members can still connect their own Telegram for their own copy.</p>
+      <button class="btn block" data-act="close-modal">Done</button>`);
+    if(boxEl)renderTelegramBox(boxEl);
+  }catch(e){toast(e.message,true);closeModal();}
 }
 async function telegramCodeModal(memberId,name){
   openModal(modalHead("Connect Telegram"+(name?" — "+name:""))+loadingHTML("Generating code…"));
@@ -2764,7 +2836,7 @@ function memberLoginModal(memberId){
     ${li.has?`Current username: <b>${esc(m.username||"")}</b> · status <b>${li.label}</b>. ${li.label==="Disabled"?"Saving a new password reactivates this login.":"Saving again resets the password."}`:"No login yet for this member."}</p>
     <form id="mlogin-form">
       <label>Username</label><input name="username" required value="${esc((m&&m.username)||"")}" autocomplete="off">
-      <label>${li.has?"New password":"Password"}</label><input name="password" type="password" required minlength="6" autocomplete="new-password">
+      <label>${li.has?"New password":"Password"} (at least 10 characters)</label><input name="password" type="password" required minlength="10" autocomplete="new-password">
       <div style="height:.9rem"></div>
       <button class="btn block" type="submit">${li.label==="Disabled"?"Reactivate login":"Save login"}</button>
     </form>`);
@@ -3119,6 +3191,8 @@ async function renderBackupBox(el){
     const s=r.settings||{},backups=r.backups||[];
     el.innerHTML=`
       <p class="small">Automatic backup daily at <b>${esc(s.time||"02:00")}</b>, last 7 auto backups kept on ZimaOS. Manual backups are never auto-deleted. Download one to a pen drive / another disk regularly — a backup on the same disk does not protect against disk failure.</p>
+      <div class="alert amber">⚠️ A backup contains <b>full family health data</b> — store downloaded backups safely. Telegram token and session key are removed from backups; the zip itself is not passphrase-encrypted.</div>
+      ${backups.filter(b=>b.kind!=="auto").length>10?`<div class="alert amber">You have ${backups.filter(b=>b.kind!=="auto").length} manual/pre-restore backups. They are never auto-deleted and use disk space — remove old ones you no longer need.</div>`:""}
       <div class="kv"><span class="muted">Last backup</span><span class="b">${r.last_backup?esc(r.last_backup.created_at)+" ("+esc(r.last_backup.kind)+")":"None yet"}</span></div>
       <form id="bk-settings">
         <div class="grid2">
@@ -3166,7 +3240,7 @@ async function renderBackupBox(el){
     $$("[data-backup-restore]",el).forEach(b=>b.onclick=()=>{
       const name=b.dataset.backupRestore;
       openModal(modalHead("Restore backup?")+`
-        <div class="alert red">⚠️ This replaces ALL current family data with the backup <b>${esc(name)}</b>. A safety backup of current data is created first. You will be logged out after restore.</div>
+        <div class="alert red">⚠️ This replaces ALL current family data with the backup <b>${esc(name)}</b>. A safety backup of current data is created first. You will be logged out after restore. Backups contain full health data (secrets removed) — only restore backups you trust.</div>
         <label>Type RESTORE to confirm</label>
         <input id="bk-confirm" autocomplete="off" placeholder="RESTORE">
         <div class="row" style="margin-top:1rem">
@@ -3230,8 +3304,12 @@ document.addEventListener("click",async e=>{
         await refreshDash();render();break;}
       case "del-member": {
         const m=memberById(id);
-        if(!await confirmDlg("Remove member?",`Remove ${m?m.name:"this member"} and ALL their reports, vitals, medicines and documents? This cannot be undone. Archiving is safer.`,"Remove everything"))break;
-        await api(`/api/members/${id}`,{method:"DELETE"});
+        if(!m){toast("Member not loaded — reopen Members and try again",true);break;}
+        const typed=await typedConfirmDlg("Remove member?",
+          `Remove ${m.name} and ALL their reports, vitals, medicines and documents? This cannot be undone. Archiving is safer.`,
+          m.name,"Remove everything");
+        if(!typed)break;
+        await api(`/api/members/${id}`,{method:"DELETE",body:{confirm_name:typed}});
         toast("Member removed");invalidate(id);await refreshDash();
         if(isAdmin())go("members");else go("home");break;}
       case "emergency": go("print",{memberId:id,kind:"emergency"});break;

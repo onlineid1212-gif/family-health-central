@@ -1219,4 +1219,409 @@ check("certificate document delete unlinks vaccination",
           ["document_id"] is None)
 client.post("/api/logout")
 
+# ---- central telegram (all reminders on one phone, per-member kept) ----
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+sent.clear()
+r = client.post("/api/telegram/token", json={"token": "test-token-123"})
+check("central: bot token configured, never exposed",
+      r.status_code == 200 and r.get_json()["configured"] is True
+      and "test-token-123" not in r.get_data(as_text=True)
+      and "test-token-123" not in str(
+          client.get("/api/telegram/status").get_json()))
+st = client.get("/api/telegram/status").get_json()
+check("central: off + not connected by default",
+      st["central"] == {"enabled": False, "connected": False}, str(st))
+kid = client.post("/api/members", json={"name": "CentralKid"}).get_json()["id"]
+kid_med = client.post(f"/api/members/{kid}/medicines", json={
+    "name": "CentralMed", "generic": "Centralgeneric", "strength": "5 mg",
+    "form": "Tablet", "qty_per_dose": 1, "timings": ["morning"],
+    "stock": 10, "reminder_on": True}).get_json()
+client.put("/api/reminders/settings", json={
+    "member_id": kid, "dose_times": {"morning": "07:30"}})
+_orig_now, _orig_backup = fhc.now_local, fhc._maybe_auto_backup
+fhc._maybe_auto_backup = lambda conn: None
+
+
+def _tick(hour, minute):
+    conn = fhc.connect()
+    conn.execute("DELETE FROM settings WHERE key LIKE 'sent:%'")
+    conn.commit()
+    conn.close()
+    sent.clear()
+    fhc.now_local = lambda: datetime.datetime.combine(
+        datetime.date.today(), datetime.time(hour, minute))
+    fhc._scheduler_tick()
+
+
+def _sent_to(chat, needle=None):
+    return [p for m, p in sent if m == "sendMessage"
+            and str(p.get("chat_id")) == str(chat)
+            and (needle is None or needle in p.get("text", ""))]
+
+
+def _kid_stock():
+    meds = client.get(f"/api/members/{kid}/medicines").get_json()["medicines"]
+    return [m for m in meds if m["id"] == kid_med["id"]][0]["stock"]
+
+
+# central off + member unconnected: no dose reminder anywhere (legacy)
+_tick(7, 30)
+check("central off: unconnected member dose not sent",
+      not [p for m, p in sent if m == "sendMessage"
+           and "CentralKid" in p.get("text", "")], str(sent))
+# connect central chat 55501 via bot code
+code = client.post("/api/telegram/central/connect-code").get_json()["code"]
+check("central connect code format", code.startswith("FHC-"))
+conn = fhc.connect()
+sent.clear()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55501}, "text": code})
+conn.close()
+st = client.get("/api/telegram/status").get_json()
+check("central connect via bot code",
+      st["central"] == {"enabled": True, "connected": True}
+      and len(_sent_to(55501, "Central Telegram")) == 1, str(st))
+# central-only: member unconnected, central gets dose with buttons
+_tick(7, 30)
+dose_msgs = _sent_to(55501, "CentralKid")
+check("central-only dose reminder with member name + buttons",
+      len(dose_msgs) == 1 and "CentralMed" in dose_msgs[0]["text"]
+      and dose_msgs[0].get("reply_markup"), str(sent))
+# connect member's own chat 55502: both distinct chats get a copy
+code = client.post("/api/telegram/connect-code",
+                   json={"member_id": kid}).get_json()["code"]
+conn = fhc.connect()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55502}, "text": code})
+conn.close()
+_tick(7, 30)
+check("both central and member own chat get dose copy",
+      len(_sent_to(55501, "CentralKid")) == 1
+      and len(_sent_to(55502, "CentralKid")) == 1, str(sent))
+# central reconnected on member's own chat: never double-send
+code = client.post("/api/telegram/central/connect-code").get_json()["code"]
+conn = fhc.connect()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55502}, "text": code})
+conn.close()
+_tick(7, 30)
+check("same chat central+member: dose sent once",
+      len(_sent_to(55502, "CentralKid")) == 1
+      and len(_sent_to(55501, "CentralKid")) == 0, str(sent))
+code = client.post("/api/telegram/central/connect-code").get_json()["code"]
+conn = fhc.connect()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55501}, "text": code})
+conn.close()
+# disable central: member-only routing, central callback rejected
+r = client.put("/api/telegram/central", json={"enabled": False})
+check("central disable keeps connection",
+      r.get_json()["central"] == {"enabled": False, "connected": True})
+_tick(7, 30)
+check("central disabled: member-only dose",
+      len(_sent_to(55502, "CentralKid")) == 1
+      and len(_sent_to(55501, "CentralKid")) == 0, str(sent))
+conn = fhc.connect()
+fhc._handle_telegram_callback(conn, {
+    "id": "c1", "data": f"dose:taken:{kid_med['id']}:night:{today}",
+    "message": {"chat": {"id": 55501}, "message_id": 7, "text": "dose"}})
+conn.close()
+check("disabled central callback rejected", _kid_stock() == 10)
+# re-enable: central callback acts on another member's dose, stock deducts
+client.put("/api/telegram/central", json={"enabled": True})
+conn = fhc.connect()
+fhc._handle_telegram_callback(conn, {
+    "id": "c2", "data": f"dose:taken:{kid_med['id']}:night:{today}",
+    "message": {"chat": {"id": 55501}, "message_id": 8, "text": "dose"}})
+fhc._handle_telegram_callback(conn, {
+    "id": "c3", "data": f"dose:taken:{kid_med['id']}:evening:{today}",
+    "message": {"chat": {"id": 99998}, "message_id": 9, "text": "dose"}})
+conn.close()
+check("central callback taken deducts, unknown chat rejected",
+      _kid_stock() == 9, str(_kid_stock()))
+# missed-dose alert reaches central (and member), once each
+_tick(8, 30)
+check("missed-dose alert to central + member, deduped",
+      len(_sent_to(55501, "Missed dose: CentralKid")) == 1
+      and len(_sent_to(55502, "Missed dose: CentralKid")) == 1, str(sent))
+# digest: family digest to central incl. test due + pet/whole-family custom
+client.post(f"/api/members/{kid}/test-dues", json={
+    "title": "CentralTestDue", "due_date": today, "repeat": "none"})
+client.post("/api/custom-reminders", json={
+    "title": "CentralFamilyCustom", "remind_at": f"{today} 18:00",
+    "repeat": "none"})
+client.post("/api/custom-reminders", json={
+    "pet_id": pet_id, "title": "CentralPetCustom",
+    "remind_at": f"{today} 09:00", "repeat": "none"})
+_tick(8, 0)
+central_digest = _sent_to(55501, "Family health digest")
+kid_digest = _sent_to(55502, "health reminders")
+check("central family digest: test due + family/pet custom reminders",
+      len(central_digest) == 1
+      and "CentralKid: CentralTestDue test due" in central_digest[0]["text"]
+      and "CentralFamilyCustom" in central_digest[0]["text"]
+      and "Bruno: CentralPetCustom" in central_digest[0]["text"],
+      str(central_digest))
+check("member own digest: own dues only, no family custom",
+      len(kid_digest) == 1
+      and "CentralTestDue" in kid_digest[0]["text"]
+      and "CentralFamilyCustom" not in kid_digest[0]["text"],
+      str(kid_digest))
+# central == member chat: one digest only, widest (family) scope
+code = client.post("/api/telegram/central/connect-code").get_json()["code"]
+conn = fhc.connect()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55502}, "text": code})
+conn.close()
+_tick(8, 0)
+digests = [p for p in _sent_to(55502) if "digest" in p["text"]
+           or "health reminders" in p["text"]]
+check("same chat digest sent once (family scope)",
+      len(digests) == 1 and "CentralFamilyCustom" in digests[0]["text"],
+      str(digests))
+code = client.post("/api/telegram/central/connect-code").get_json()["code"]
+conn = fhc.connect()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55501}, "text": code})
+conn.close()
+# test message button endpoint
+sent.clear()
+r = client.post("/api/telegram/central/test")
+check("central test message sent",
+      r.status_code == 200 and len(_sent_to(55501, "Test message")) == 1)
+# security: string "false" must not enable; expired code must not connect
+r = client.put("/api/telegram/central", json={"enabled": "false"})
+check("central enabled strict parse",
+      r.get_json()["central"]["enabled"] is False)
+client.put("/api/telegram/central", json={"enabled": True})
+code = client.post("/api/telegram/central/connect-code").get_json()["code"]
+fhc.setting_set("central_telegram_connect_code_expires", "1")
+conn = fhc.connect()
+sent.clear()
+fhc._handle_telegram_message(conn, {"chat": {"id": 55509}, "text": code})
+conn.close()
+check("expired central code rejected, existing central untouched",
+      len(_sent_to(55509, "expired")) == 1
+      and client.get("/api/telegram/status").get_json()["central"]
+      == {"enabled": True, "connected": True})
+# member role cannot configure central
+client.post("/api/logout")
+client.post("/api/login", json={"username": "father",
+                                "password": "fatherpass2"})
+check("member cannot toggle central", client.put(
+    "/api/telegram/central", json={"enabled": False}).status_code == 403)
+check("member cannot get central connect code", client.post(
+    "/api/telegram/central/connect-code").status_code == 403)
+check("member cannot send central test", client.post(
+    "/api/telegram/central/test").status_code == 403)
+check("member cannot disconnect central", client.delete(
+    "/api/telegram/central").status_code == 403)
+check("member sees central status only",
+      client.get("/api/telegram/status").get_json()["central"]
+      == {"enabled": True, "connected": True})
+client.post("/api/logout")
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+# disconnect stops central sends; member own keeps working
+r = client.delete("/api/telegram/central")
+check("central disconnect",
+      r.get_json()["central"] == {"enabled": False, "connected": False})
+check("central test after disconnect rejected",
+      client.post("/api/telegram/central/test").status_code == 400)
+_tick(7, 30)
+check("disconnected central gets nothing, member still reminded",
+      len(_sent_to(55501, "CentralKid")) == 0
+      and len(_sent_to(55502, "CentralKid")) == 1, str(sent))
+fhc.now_local, fhc._maybe_auto_backup = _orig_now, _orig_backup
+# old DB (settings table, no central keys): defaults off, no migration needed
+import sqlite3 as _sqlite3
+_old = _sqlite3.connect(":memory:")
+_old.execute("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)")
+check("central defaults on old DB without keys",
+      fhc._central_telegram_state(_old)
+      == {"enabled": False, "connected": False, "chat_id": None})
+_old.close()
+client.post("/api/logout")
+
+
+# ---- security fixes 2026-12-26 ----
+import time as _time
+import zipfile as _zipfile
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+_r = client.get("/")
+check("security headers present",
+      "frame-ancestors 'none'" in _r.headers.get(
+          "Content-Security-Policy", "")
+      and _r.headers.get("X-Frame-Options") == "DENY"
+      and _r.headers.get("X-Content-Type-Options") == "nosniff"
+      and _r.headers.get("Referrer-Policy") == "same-origin")
+check("session lifetime 7 days",
+      fhc.app.config["PERMANENT_SESSION_LIFETIME"].days == 7)
+_sec = fhc.app.test_client()
+_r = _sec.post("/api/login", json={"username": "admin",
+                                   "password": "adminpass1"},
+               headers={"X-Forwarded-Proto": "https"})
+check("secure cookie on https",
+      "; Secure" in (_r.headers.get("Set-Cookie") or ""))
+check("csrf cross-site origin blocked",
+      client.put("/api/backups/settings", json={"enabled": True},
+                 headers={"Origin": "https://evil.example"}
+                 ).status_code == 403)
+check("csrf same-site origin allowed",
+      client.put("/api/backups/settings", json={"enabled": True},
+                 headers={"Origin": "http://localhost"}
+                 ).status_code == 200)
+check("short password rejected",
+      client.post(f"/api/members/{father}/login",
+                  json={"username": "father",
+                        "password": "short"}).status_code == 400)
+# login rate limit: 5 fails lock, correct password refused, unlock works
+_rl = fhc.app.test_client()
+for _i in range(5):
+    _rl.post("/api/login", json={"username": "father",
+                                 "password": "wrong-password"})
+check("login locked after 5 fails",
+      _rl.post("/api/login", json={"username": "father",
+                                   "password": "fatherpass2"}
+               ).status_code == 429)
+_conn = fhc.connect()
+_conn.execute("UPDATE login_attempts SET locked_until=?",
+              (int(_time.time()) - 1,))
+_conn.commit(); _conn.close()
+check("login works after lock expiry",
+      _rl.post("/api/login", json={"username": "father",
+                                   "password": "fatherpass2"}
+               ).status_code == 200)
+# session revocation on password reset
+_father_client = fhc.app.test_client()
+_father_client.post("/api/login", json={"username": "father",
+                                        "password": "fatherpass2"})
+check("father session live before reset",
+      _father_client.get("/api/me").status_code == 200)
+client.post(f"/api/members/{father}/login",
+            json={"username": "father", "password": "fatherpass3"})
+check("password reset revokes old session",
+      _father_client.get("/api/me").status_code == 401)
+_father_client.post("/api/login", json={"username": "father",
+                                        "password": "fatherpass3"})
+# archived member login blocked + session killed
+client.put(f"/api/members/{father}", json={"archived": True})
+check("archived member session killed",
+      _father_client.get("/api/me").status_code == 401)
+check("archived member cannot login",
+      _father_client.post("/api/login",
+                          json={"username": "father",
+                                "password": "fatherpass3"}
+                          ).status_code == 403)
+client.put(f"/api/members/{father}", json={"archived": False})
+client.post(f"/api/members/{father}/login",
+            json={"username": "father", "password": "fatherpass2"})
+# member delete guards
+check("cannot delete own member record",
+      client.delete(f"/api/members/{admin_member}",
+                    json={"confirm_name": "Self"}).status_code == 403)
+_tmp_member = client.post("/api/members",
+                          json={"name": "TempDelete"}).get_json()["id"]
+check("member delete needs typed name",
+      client.delete(f"/api/members/{_tmp_member}",
+                    json={}).status_code == 400
+      and client.delete(f"/api/members/{_tmp_member}",
+                        json={"confirm_name": "Wrong"}
+                        ).status_code == 400)
+check("member delete with typed name",
+      client.delete(f"/api/members/{_tmp_member}",
+                    json={"confirm_name": "TempDelete"}
+                    ).status_code == 200)
+# magic-byte upload checks
+check("fake pdf rejected by magic bytes",
+      client.post("/api/reports/extract",
+                  data={"member_id": str(father),
+                        "file": (io.BytesIO(b"not a pdf at all"),
+                                 "fake.pdf")},
+                  content_type="multipart/form-data"
+                  ).status_code == 400)
+check("fake xlsx rejected by magic bytes",
+      client.post("/api/reports/excel-preview",
+                  data={"file": (io.BytesIO(b"plain text"),
+                                 "fake.xlsx")},
+                  content_type="multipart/form-data"
+                  ).status_code == 400)
+check("fake png document rejected by magic bytes",
+      client.post("/api/documents",
+                  data={"member_id": str(father),
+                        "file": (io.BytesIO(b"#!/bin/sh\necho hi"),
+                                 "evil.png")},
+                  content_type="multipart/form-data"
+                  ).status_code == 400)
+# tmp upload bound to uploading user + member
+_ext = client.post("/api/reports/extract",
+                   data={"member_id": str(father),
+                         "file": (io.BytesIO(pdf_bytes), "lab.pdf")},
+                   content_type="multipart/form-data").get_json()
+_other = fhc.app.test_client()
+_other.post("/api/login", json={"username": "father",
+                                "password": "fatherpass2"})
+check("tmp upload claim by other user blocked",
+      _other.post("/api/reports", json={
+          "member_id": father, "temp_token": _ext["temp_token"],
+          "report_date": "2026-12-15",
+          "rows": _ext["rows"]}).status_code == 403)
+check("tmp upload claim by owner works",
+      client.post("/api/reports", json={
+          "member_id": father, "temp_token": _ext["temp_token"],
+          "report_date": "2026-12-15",
+          "rows": _ext["rows"]}).status_code in (200, 201))
+# tmp expiry cleanup
+_ext2 = client.post("/api/reports/extract",
+                    data={"member_id": str(father),
+                          "file": (io.BytesIO(pdf_bytes), "lab2.pdf")},
+                    content_type="multipart/form-data").get_json()
+_conn = fhc.connect()
+_conn.execute("UPDATE tmp_uploads SET created_at=? WHERE token=?",
+              (int(_time.time()) - 7200, _ext2["temp_token"]))
+_conn.commit(); _conn.close()
+check("expired tmp upload cleaned",
+      fhc.cleanup_tmp_uploads() >= 1
+      and not list(fhc.TMP_DIR.glob(_ext2["temp_token"] + "_*")))
+# member telegram code expiry + attempt limit
+_code = client.post("/api/telegram/connect-code",
+                    json={"member_id": father}).get_json()["code"]
+check("member connect code higher entropy format",
+      len(_code) == 17 and _code.startswith("FHC-"), _code)
+_conn = fhc.connect()
+_conn.execute("UPDATE members SET telegram_connect_code_expires=1"
+              " WHERE id=?", (father,))
+_conn.commit()
+sent.clear()
+fhc._handle_telegram_message(_conn, {"chat": {"id": 77701},
+                                     "text": _code})
+check("expired member code rejected",
+      len(_sent_to(77701, "not valid or has expired")) == 1)
+for _i in range(10):
+    fhc._handle_telegram_message(
+        _conn, {"chat": {"id": 77702}, "text": "FHC-AAAAAA-000000"})
+sent.clear()
+_code2 = client.post("/api/telegram/connect-code",
+                     json={"member_id": father}).get_json()["code"]
+fhc._handle_telegram_message(_conn, {"chat": {"id": 77702},
+                                     "text": _code2})
+check("telegram code attempt limit blocks after 10 fails",
+      len(_sent_to(77702, "Too many incorrect codes")) == 1)
+_conn.close()
+# backup strips secrets; restore merges current token back
+fhc.setting_set("telegram_bot_token", "TESTTOKEN-SECRET-12345")
+_secret_before = fhc.setting_get("secret_key")
+_bk = client.post("/api/backups", json={}).get_json()["backup"]
+_zip = _zipfile.ZipFile(str(fhc.BACKUPS_DIR / _bk["name"]))
+_db_bytes = _zip.read("family_health.db")
+check("backup zip has no bot token or secret key",
+      b"TESTTOKEN-SECRET-12345" not in _db_bytes
+      and (_secret_before or "").encode() not in _db_bytes)
+_r = client.post(f"/api/backups/{_bk['name']}/restore",
+                 json={"confirm": "RESTORE"})
+check("restore stripped backup ok", _r.status_code == 200,
+      _r.get_data(as_text=True)[:200])
+check("restore merges current token + secret back",
+      fhc.setting_get("telegram_bot_token") == "TESTTOKEN-SECRET-12345"
+      and fhc.setting_get("secret_key") == _secret_before)
+client.post("/api/login", json={"username": "admin",
+                                "password": "adminpass1"})
+client.post("/api/logout")
+
 print(f"\nALL {len(PASS)} CHECKS PASSED")

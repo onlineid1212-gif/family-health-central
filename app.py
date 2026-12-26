@@ -57,7 +57,24 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=7)
+app.config["SESSION_COOKIE_SECURE"] = False  # per-request, see below
+
+
+from flask.sessions import SecureCookieSessionInterface
+
+
+class _SecureAwareSessionInterface(SecureCookieSessionInterface):
+    """Secure cookie only when actually on HTTPS (direct or proxied),
+    so plain-HTTP LAN login keeps working."""
+
+    def get_cookie_secure(self, app):
+        forwarded = request.headers.get("X-Forwarded-Proto", "")
+        return bool(request.is_secure
+                    or forwarded.split(",")[0].strip() == "https")
+
+
+app.session_interface = _SecureAwareSessionInterface()
 
 
 def tz():
@@ -90,12 +107,14 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'member',
-  member_id INTEGER, active INTEGER DEFAULT 1);
+  member_id INTEGER, active INTEGER DEFAULT 1,
+  session_version INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS members(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, dob TEXT, sex TEXT,
   blood_group TEXT, allergies TEXT, conditions TEXT, emergency_contact TEXT,
   archived INTEGER DEFAULT 0, telegram_chat_id TEXT,
-  telegram_connect_code TEXT, created_at TEXT);
+  telegram_connect_code TEXT, telegram_connect_code_expires INTEGER,
+  created_at TEXT);
 CREATE TABLE IF NOT EXISTS pets(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, species TEXT, breed TEXT,
   sex TEXT, dob TEXT, weight REAL, colour TEXT, microchip TEXT,
@@ -168,6 +187,16 @@ CREATE TABLE IF NOT EXISTS reminder_settings(
   remind_admin INTEGER DEFAULT 0, missed_copy_admin INTEGER DEFAULT 0,
   bp_sugar_reminder INTEGER DEFAULT 0, bp_sugar_time TEXT);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS login_attempts(
+  ip TEXT NOT NULL, username TEXT NOT NULL, failures INTEGER DEFAULT 0,
+  locked_until INTEGER DEFAULT 0, updated_at INTEGER DEFAULT 0,
+  PRIMARY KEY(ip, username));
+CREATE TABLE IF NOT EXISTS tmp_uploads(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+  member_id INTEGER NOT NULL, filename TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS telegram_code_attempts(
+  chat_id TEXT PRIMARY KEY, failures INTEGER DEFAULT 0,
+  window_start INTEGER DEFAULT 0);
 """
 
 
@@ -218,6 +247,19 @@ def init_db():
             conn.execute(
                 "ALTER TABLE users ADD COLUMN active INTEGER DEFAULT 1")
         conn.execute("UPDATE users SET active=1 WHERE active IS NULL")
+        if "session_version" not in user_cols:
+            conn.execute(
+                "ALTER TABLE users ADD COLUMN session_version"
+                " INTEGER DEFAULT 1")
+        conn.execute(
+            "UPDATE users SET session_version=1"
+            " WHERE session_version IS NULL")
+        member_cols = [r[1] for r in conn.execute(
+            "PRAGMA table_info(members)")]
+        if "telegram_connect_code_expires" not in member_cols:
+            conn.execute(
+                "ALTER TABLE members ADD COLUMN"
+                " telegram_connect_code_expires INTEGER")
         visit_cols = [r[1] for r in conn.execute(
             "PRAGMA table_info(doctor_visits)")]
         if "cost" not in visit_cols:
@@ -354,6 +396,18 @@ def current_user(conn=None):
     row = conn.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     if not row or not row["active"]:
         return None
+    # Password change / login disable bumps session_version, revoking
+    # every existing session. Pre-upgrade sessions have no version and
+    # are accepted only while the user is still on version 1.
+    version = row["session_version"] or 1
+    if session.get("session_version", 1) != version:
+        return None
+    if row["member_id"] is not None:
+        member = conn.execute(
+            "SELECT archived FROM members WHERE id=?",
+            (row["member_id"],)).fetchone()
+        if not member or member["archived"]:
+            return None
     return dict(row)
 
 
@@ -416,6 +470,7 @@ def member_obj(conn, row):
     m = dict(row)
     m.pop("telegram_chat_id", None)
     m.pop("telegram_connect_code", None)
+    m.pop("telegram_connect_code_expires", None)
     m["telegram_connected"] = bool(row["telegram_chat_id"])
     urow = conn.execute(
         "SELECT username, active FROM users WHERE member_id=?",
@@ -492,12 +547,148 @@ def allowed_file(filename):
             and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXT)
 
 
+def valid_file_content(file_storage, ext=None):
+    """Magic-byte check: content must match the claimed extension.
+
+    Extension alone is attacker-controlled; a renamed executable/script
+    must never reach the parsers or stored documents. CSV is text, so it
+    is checked for NUL/binary content instead. Stream is rewound.
+    """
+    name = file_storage.filename or ""
+    ext = (ext or (name.rsplit(".", 1)[1] if "." in name else "")).lower()
+    try:
+        head = file_storage.stream.read(8192)
+        file_storage.stream.seek(0)
+    except Exception:
+        return False
+    if not head:
+        return False
+    if ext == "pdf":
+        return head.startswith(b"%PDF-")
+    if ext == "png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in ("jpg", "jpeg"):
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == "webp":
+        return len(head) >= 12 and head[:4] == b"RIFF" \
+            and head[8:12] == b"WEBP"
+    if ext == "xlsx":
+        return head.startswith((b"PK\x03\x04", b"PK\x05\x06",
+                                b"PK\x07\x08"))
+    if ext == "csv":
+        if b"\x00" in head:
+            return False
+        try:
+            head.decode("utf-8")
+        except UnicodeDecodeError:
+            try:
+                head.decode("cp1252")
+            except UnicodeDecodeError:
+                return False
+        return not head.startswith((b"%PDF-", b"PK\x03\x04",
+                                    b"\x89PNG", b"\xff\xd8\xff"))
+    return False
+
+
+def valid_spreadsheet_content(data, ext):
+    """Magic-byte check for in-memory Excel/CSV uploads."""
+    if ext == "xlsx":
+        return data.startswith((b"PK\x03\x04", b"PK\x05\x06",
+                                b"PK\x07\x08"))
+    if ext == "csv":
+        head = data[:8192]
+        if not head or b"\x00" in head:
+            return False
+        return not head.startswith((b"%PDF-", b"PK\x03\x04",
+                                    b"\x89PNG", b"\xff\xd8\xff"))
+    return False
+
+
 def save_upload(file_storage, dest_dir):
     original = secure_filename(file_storage.filename or "file")
     ext = original.rsplit(".", 1)[1].lower() if "." in original else "bin"
     stored = "%s.%s" % (secrets.token_hex(16), ext)
     file_storage.save(str(dest_dir / stored))
     return stored, original
+
+
+def register_tmp_upload(conn, token, user_id, member_id, filename):
+    conn.execute(
+        "INSERT OR REPLACE INTO tmp_uploads(token,user_id,member_id,"
+        "filename,created_at) VALUES(?,?,?,?,?)",
+        (token, user_id, member_id, filename, int(time.time())))
+    conn.commit()
+
+
+def claim_tmp_upload(conn, token, user, member_id):
+    """Return (path, error_response). Token is bound to the uploading
+    user + member; another user (even admin) cannot claim it, and it
+    expires after 1 hour."""
+    if not re.fullmatch(r"[0-9a-f]{32}", token or ""):
+        return None, err("Invalid temp_token")
+    row = conn.execute("SELECT * FROM tmp_uploads WHERE token=?",
+                       (token,)).fetchone()
+    if not row:
+        return None, err("Uploaded file expired, please upload again", 410)
+    if row["user_id"] != user["id"] or row["member_id"] != member_id:
+        return None, err("This upload belongs to another user", 403)
+    if int(time.time()) - row["created_at"] > 3600:
+        conn.execute("DELETE FROM tmp_uploads WHERE token=?", (token,))
+        conn.commit()
+        for stale in TMP_DIR.glob(token + "_*"):
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return None, err("Uploaded file expired, please upload again", 410)
+    matches = sorted(TMP_DIR.glob(token + "_*"))
+    if not matches:
+        conn.execute("DELETE FROM tmp_uploads WHERE token=?", (token,))
+        conn.commit()
+        return None, err("Uploaded file expired, please upload again", 410)
+    return matches[0], None
+
+
+def finish_tmp_upload(conn, token):
+    conn.execute("DELETE FROM tmp_uploads WHERE token=?", (token,))
+    conn.commit()
+
+
+def cleanup_tmp_uploads(max_age_seconds=3600):
+    """Delete expired temp uploads (DB-bound and orphan files)."""
+    cutoff = int(time.time()) - max_age_seconds
+    removed = 0
+    try:
+        conn = connect()
+        try:
+            stale = [r[0] for r in conn.execute(
+                "SELECT token FROM tmp_uploads WHERE created_at<?",
+                (cutoff,))]
+            for token in stale:
+                for path in TMP_DIR.glob(token + "_*"):
+                    try:
+                        path.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+            conn.execute("DELETE FROM tmp_uploads WHERE created_at<?",
+                         (cutoff,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    try:
+        for path in TMP_DIR.iterdir():
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                try:
+                    path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return removed
 
 
 def safe_data_path(rel):
@@ -527,6 +718,46 @@ def method_not_allowed(_e):
     if request.path.startswith("/api/"):
         return err("Method not allowed", 405)
     return _e
+
+
+@app.before_request
+def csrf_origin_check():
+    """Block cross-site state-changing requests.
+
+    Browsers send Origin on POST/PUT/PATCH/DELETE; a mismatched Origin
+    (or Referer, when no Origin) means another site is driving the
+    logged-in browser. Requests with neither header (curl, tests, API
+    clients) are allowed - they cannot be CSRF, having no ambient
+    browser session to abuse beyond what the caller already holds.
+    """
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
+        return None
+    from urllib.parse import urlparse
+    for header in ("Origin", "Referer"):
+        value = request.headers.get(header)
+        if value:
+            host = urlparse(value).netloc
+            if host and host != request.host:
+                return err("Cross-site request blocked", 403)
+            return None
+    return None
+
+
+@app.after_request
+def security_headers(response):
+    # Single-file UI uses inline <script>/<style>, hence 'unsafe-inline'
+    # for those two only; everything else is same-origin or denied.
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "connect-src 'self'; font-src 'self'; object-src 'none'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Permissions-Policy"] = (
+        "camera=(), microphone=(), geolocation=()")
+    return response
 
 
 # --------------------------------------------------------------------------
@@ -901,11 +1132,21 @@ def extract_lab_name(text):
     return None
 
 
+MAX_IMAGE_PIXELS = 40_000_000
+
+
 def _ocr_image_bytes(png_bytes):
     """OCR one image (bytes). Returns text; raises RuntimeError if no tesseract."""
     from PIL import Image, ImageOps
-    img = Image.open(io.BytesIO(png_bytes)).convert("L")
-    if img.width < 1500:
+    # Decompression-bomb guard: reject absurd pixel counts outright.
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    img = Image.open(io.BytesIO(png_bytes))
+    if img.width * img.height > MAX_IMAGE_PIXELS:
+        raise RuntimeError("Image is too large to process safely")
+    img = img.convert("L")
+    if max(img.width, img.height) > 4000:
+        img.thumbnail((4000, 4000))
+    if img.width < 1500 and img.width * img.height * 4 <= MAX_IMAGE_PIXELS:
         img = img.resize((img.width * 2, img.height * 2))
     img = ImageOps.autocontrast(img)
     buf = io.BytesIO()
@@ -917,8 +1158,8 @@ def _ocr_image_bytes(png_bytes):
     except FileNotFoundError:
         raise RuntimeError("tesseract is not installed on the server")
     if proc.returncode != 0:
-        raise RuntimeError("OCR failed: "
-                           + proc.stderr.decode("utf-8", "replace")[:200])
+        # Never surface subprocess stderr to the client.
+        raise RuntimeError("OCR failed on this file")
     return proc.stdout.decode("utf-8", "replace")
 
 
@@ -927,15 +1168,32 @@ def extract_text_from_file(path, ext):
     ext = ext.lower().lstrip(".")
     try:
         if ext == "pdf":
-            import fitz  # PyMuPDF
+            try:
+                import pymupdf as fitz
+            except ImportError:  # older PyMuPDF
+                import fitz
             doc = fitz.open(str(path))
-            text = "\n".join(page.get_text() for page in doc)
+            # Cap pages parsed: a crafted many-page PDF must not exhaust
+            # memory/CPU. Lab reports are a few pages.
+            total_pages = len(doc)
+            text = "\n".join(page.get_text()
+                              for page in list(doc)[:30])
+            if total_pages > 30:
+                text += ("\n[Note: only the first 30 of %d pages were "
+                         "read.]" % total_pages)
             if len(text.strip()) >= 200:
                 return text, "pdf_text", None
             try:
                 parts = []
                 for page in list(doc)[:10]:
-                    pix = page.get_pixmap(dpi=300)
+                    # Cap render size for oversized page boxes.
+                    rect = page.rect
+                    dpi = 300
+                    if rect.width * rect.height > 0:
+                        scale = (MAX_IMAGE_PIXELS ** 0.5) / max(
+                            rect.width, rect.height, 1)
+                        dpi = max(72, min(300, int(72 * scale)))
+                    pix = page.get_pixmap(dpi=dpi)
                     parts.append(_ocr_image_bytes(pix.tobytes("png")))
                 ocr_text = "\n".join(parts)
                 # Short printed PDFs (e.g. prescriptions) may have a
@@ -951,14 +1209,49 @@ def extract_text_from_file(path, ext):
     except RuntimeError as e:
         source = "pdf_ocr" if ext == "pdf" else "image_ocr"
         return "", source, str(e)
-    except Exception as e:  # corrupt file, missing lib, etc.
+    except Exception:  # corrupt file, missing lib, etc.
         source = "pdf_text" if ext == "pdf" else "image_ocr"
-        return "", source, "Could not read file: %s" % e
+        return "", source, "Could not read this file. Check it is a " \
+            "valid PDF or photo and try again."
 
 
 # --------------------------------------------------------------------------
 # Auth / status / setup
 # --------------------------------------------------------------------------
+
+_DUMMY_HASH = generate_password_hash("dummy-password-for-timing")
+
+
+def _login_locked(conn, ip, username):
+    row = conn.execute(
+        "SELECT locked_until FROM login_attempts"
+        " WHERE ip=? AND username=?", (ip, username)).fetchone()
+    return bool(row and row[0] and row[0] > int(time.time()))
+
+
+def _login_failed(conn, ip, username):
+    now = int(time.time())
+    row = conn.execute(
+        "SELECT failures, locked_until FROM login_attempts"
+        " WHERE ip=? AND username=?", (ip, username)).fetchone()
+    failures = (row[0] if row else 0) + 1
+    locked_until = now + 15 * 60 if failures >= 5 else 0
+    conn.execute(
+        "INSERT INTO login_attempts(ip,username,failures,locked_until,"
+        "updated_at) VALUES(?,?,?,?,?)"
+        " ON CONFLICT(ip,username) DO UPDATE SET"
+        " failures=excluded.failures,"
+        " locked_until=excluded.locked_until,"
+        " updated_at=excluded.updated_at",
+        (ip, username, failures, locked_until, now))
+    conn.commit()
+
+
+def _login_succeeded(conn, ip, username):
+    conn.execute("DELETE FROM login_attempts WHERE ip=? AND username=?",
+                 (ip, username))
+    conn.commit()
+
 
 @app.route("/health")
 def health():
@@ -981,26 +1274,37 @@ def api_status():
 @app.route("/api/setup", methods=["POST"])
 def api_setup():
     conn = get_db()
-    if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
-        return err("Setup already done", 403)
     d = body()
     username = (d.get("username") or "").strip()
     password = d.get("password") or ""
     admin_name = (d.get("admin_name") or "").strip() or username
-    if not username or len(password) < 6:
-        return err("Username and a password of at least 6 characters required")
-    cur = conn.execute(
-        "INSERT INTO members(name,created_at) VALUES(?,?)",
-        (admin_name, now_iso()))
-    member_id = cur.lastrowid
-    cur = conn.execute(
-        "INSERT INTO users(username,password_hash,role,member_id)"
-        " VALUES(?,?,?,?)",
-        (username, generate_password_hash(password), "admin", member_id))
-    conn.commit()
+    if not username or len(password) < 10:
+        return err("Username and a password of at least 10 characters "
+                   "required")
+    # BEGIN IMMEDIATE: two simultaneous first-run requests cannot both
+    # create an admin; the loser re-checks inside the write lock.
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
+            conn.rollback()
+            return err("Setup already done", 403)
+        cur = conn.execute(
+            "INSERT INTO members(name,created_at) VALUES(?,?)",
+            (admin_name, now_iso()))
+        member_id = cur.lastrowid
+        cur = conn.execute(
+            "INSERT INTO users(username,password_hash,role,member_id)"
+            " VALUES(?,?,?,?)",
+            (username, generate_password_hash(password), "admin",
+             member_id))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     session.clear()
     session.permanent = True
     session["user_id"] = cur.lastrowid
+    session["session_version"] = 1
     return jsonify({"user": {"id": cur.lastrowid, "username": username,
                              "role": "admin", "member_id": member_id}})
 
@@ -1009,16 +1313,34 @@ def api_setup():
 def api_login():
     d = body()
     conn = get_db()
+    username = (d.get("username") or "").strip()
+    ip = request.remote_addr or "unknown"
+    if _login_locked(conn, ip, username.lower()):
+        return err("Too many failed attempts. Try again in 15 minutes.",
+                   429)
     row = conn.execute("SELECT * FROM users WHERE username=?",
-                       ((d.get("username") or "").strip(),)).fetchone()
-    if not row or not check_password_hash(row["password_hash"],
-                                          d.get("password") or ""):
+                       (username,)).fetchone()
+    # Always verify a hash (dummy for unknown users) so response timing
+    # does not reveal whether the username exists.
+    password_ok = check_password_hash(
+        row["password_hash"] if row else _DUMMY_HASH,
+        d.get("password") or "")
+    if not row or not password_ok:
+        _login_failed(conn, ip, username.lower())
         return err("Wrong username or password", 401)
     if not row["active"]:
         return err("Login disabled. Ask admin to re-enable it.", 403)
+    if row["member_id"] is not None:
+        member = conn.execute(
+            "SELECT archived FROM members WHERE id=?",
+            (row["member_id"],)).fetchone()
+        if not member or member["archived"]:
+            return err("Login disabled. Ask admin to re-enable it.", 403)
+    _login_succeeded(conn, ip, username.lower())
     session.clear()
     session.permanent = True
     session["user_id"] = row["id"]
+    session["session_version"] = row["session_version"] or 1
     return jsonify({"user": public_user(dict(row))})
 
 
@@ -1109,7 +1431,7 @@ def api_members_update(member_id):
 
 @app.route("/api/members/<int:member_id>", methods=["DELETE"])
 def api_members_delete(member_id):
-    _u, e = require_admin()
+    u, e = require_admin()
     if e:
         return e
     conn = get_db()
@@ -1117,6 +1439,21 @@ def api_members_delete(member_id):
                        (member_id,)).fetchone()
     if not row:
         return err("Member not found", 404)
+    # Lockout guards: never delete your own member record or the last
+    # admin's, and require typing the member's exact name.
+    if u["member_id"] is not None and int(u["member_id"]) == member_id:
+        return err("You cannot delete your own member record", 403)
+    target_user = conn.execute(
+        "SELECT id, role FROM users WHERE member_id=?",
+        (member_id,)).fetchone()
+    if target_user and target_user["role"] == "admin":
+        admins = conn.execute(
+            "SELECT COUNT(*) FROM users WHERE role='admin'").fetchone()[0]
+        if admins <= 1:
+            return err("Cannot delete the last admin member", 403)
+    confirm = str(body().get("confirm_name") or "").strip()
+    if confirm != (row["name"] or "").strip():
+        return err("Type the member's exact name to confirm deletion")
     # Best-effort file removal, then cascade rows.
     for table in ("reports", "documents"):
         for r in conn.execute(
@@ -1133,12 +1470,15 @@ def api_members_delete(member_id):
         " (SELECT id FROM reports WHERE member_id=?)", (member_id,))
     conn.execute(
         "DELETE FROM dose_logs WHERE member_id=? OR medicine_id IN"
-        " (SELECT id FROM medicines WHERE member_id=?)", (member_id,))
+        " (SELECT id FROM medicines WHERE member_id=?)",
+        (member_id, member_id))
     for table in ("vaccinations", "reports", "vitals", "medicines",
                   "documents", "doctor_visits", "test_dues",
                   "custom_reminders"):
         conn.execute("DELETE FROM %s WHERE member_id=?" % table, (member_id,))
     conn.execute("DELETE FROM reminder_settings WHERE member_id=?",
+                 (member_id,))
+    conn.execute("DELETE FROM tmp_uploads WHERE member_id=?",
                  (member_id,))
     conn.execute("DELETE FROM users WHERE member_id=?", (member_id,))
     conn.execute("DELETE FROM members WHERE id=?", (member_id,))
@@ -1154,8 +1494,9 @@ def api_member_login(member_id):
     d = body()
     username = (d.get("username") or "").strip()
     password = d.get("password") or ""
-    if not username or len(password) < 6:
-        return err("Username and a password of at least 6 characters required")
+    if not username or len(password) < 10:
+        return err("Username and a password of at least 10 characters "
+                   "required")
     conn = get_db()
     if not conn.execute("SELECT id FROM members WHERE id=?",
                         (member_id,)).fetchone():
@@ -1169,7 +1510,8 @@ def api_member_login(member_id):
                             (member_id,)).fetchone()
     if existing:
         conn.execute(
-            "UPDATE users SET username=?, password_hash=?, active=1 WHERE id=?",
+            "UPDATE users SET username=?, password_hash=?, active=1,"
+            " session_version=COALESCE(session_version,1)+1 WHERE id=?",
             (username, generate_password_hash(password), existing["id"]))
         user_id, role = existing["id"], existing["role"]
     else:
@@ -1179,6 +1521,11 @@ def api_member_login(member_id):
             (username, generate_password_hash(password), "member", member_id))
         user_id, role = cur.lastrowid, "member"
     conn.commit()
+    if session.get("user_id") == user_id:
+        fresh = conn.execute(
+            "SELECT session_version FROM users WHERE id=?",
+            (user_id,)).fetchone()
+        session["session_version"] = fresh[0] or 1
     return jsonify({"user": {"id": user_id, "username": username,
                              "role": role, "member_id": member_id,
                              "active": True}})
@@ -1205,7 +1552,10 @@ def api_member_login_delete(member_id):
             " AND COALESCE(active,1)=1").fetchone()[0]
         if active_admins <= 1:
             return err("Cannot disable the last active admin login", 403)
-    conn.execute("UPDATE users SET active=0 WHERE id=?", (row["id"],))
+    conn.execute(
+        "UPDATE users SET active=0,"
+        " session_version=COALESCE(session_version,1)+1 WHERE id=?",
+        (row["id"],))
     conn.commit()
     return jsonify({"ok": True, "member_id": member_id,
                     "username": row["username"], "login_active": False})
@@ -2079,6 +2429,9 @@ def api_reports_extract():
         return err("File required")
     if not allowed_file(f.filename):
         return err("Only PDF, JPG, PNG or WEBP files allowed")
+    if not valid_file_content(f):
+        return err("File content does not match its type. Upload a real "
+                   "PDF, JPG, PNG or WEBP file.")
     conn = get_db()
     if not conn.execute("SELECT id FROM members WHERE id=?",
                         (member_id,)).fetchone():
@@ -2087,6 +2440,7 @@ def api_reports_extract():
     token = secrets.token_hex(16)
     tmp_path = TMP_DIR / ("%s_%s" % (token, original))
     f.save(str(tmp_path))
+    register_tmp_upload(conn, token, u["id"], member_id, original)
     ext = original.rsplit(".", 1)[1].lower()
     text, source_type, error = extract_text_from_file(tmp_path, ext)
     rows = parse_report_text(text, conn)
@@ -2150,16 +2504,14 @@ def api_reports_create():
     original_name = d.get("original_name")
     source_type = d.get("source_type")
     if token:
-        if not re.fullmatch(r"[0-9a-f]{32}", token):
-            return err("Invalid temp_token")
-        matches = sorted(TMP_DIR.glob(token + "_*"))
-        if not matches:
-            return err("Uploaded file expired, please upload again", 410)
-        src = matches[0]
+        src, e = claim_tmp_upload(conn, token, u, member_id)
+        if e:
+            return e
         original_name = original_name or src.name[len(token) + 1:]
         ext = src.suffix.lstrip(".").lower() or "bin"
         stored = "%s.%s" % (secrets.token_hex(16), ext)
         src.replace(REPORTS_DIR / stored)
+        finish_tmp_upload(conn, token)
         file_path = "uploads/reports/" + stored
         if not source_type:
             source_type = "pdf_text" if ext == "pdf" else "image_ocr"
@@ -2385,6 +2737,9 @@ def api_reports_excel_preview():
         return err("File too large (max 5MB for Excel import)", 413)
     if not data:
         return err("File is empty")
+    if not valid_spreadsheet_content(data, ext):
+        return err("File content does not match its type. Upload a real "
+                   ".xlsx or .csv file.")
     try:
         raw_rows = _parse_spreadsheet(data, filename)
     except ValueError as exc:
@@ -2471,7 +2826,7 @@ def api_reports_excel_import():
             conn.execute("RELEASE excel_report")
             conn.commit()
             skipped += len(valid_rows)
-            errors.append(label + ": save failed (%s)" % exc)
+            errors.append(label + ": save failed, skipped")
             continue
         created += 1
         values_saved += len(valid_rows)
@@ -3282,8 +3637,9 @@ def _vaccination_document(conn, member_id, d, base_document_id,
     the same member. remove_document=1 unlinks (document kept)."""
     f = request.files.get("file")
     if f and f.filename:
-        if not allowed_file(f.filename):
-            return None, err("Only PDF, JPG, PNG or WEBP files allowed")
+        if not allowed_file(f.filename) or not valid_file_content(f):
+            return None, err("Only real PDF, JPG, PNG or WEBP files "
+                             "allowed (content must match the type)")
         stored, original = save_upload(f, DOCUMENTS_DIR)
         cur = conn.execute(
             "INSERT INTO documents(member_id,pet_id,doc_type,title,"
@@ -3418,8 +3774,9 @@ def api_documents():
         f = request.files.get("file")
         if not f or not f.filename:
             return err("File required")
-        if not allowed_file(f.filename):
-            return err("Only PDF, JPG, PNG or WEBP files allowed")
+        if not allowed_file(f.filename) or not valid_file_content(f):
+            return err("Only real PDF, JPG, PNG or WEBP files allowed "
+                       "(content must match the type)")
         stored, original = save_upload(f, DOCUMENTS_DIR)
         cur = conn.execute(
             "INSERT INTO documents(member_id,pet_id,doc_type,title,"
@@ -3541,8 +3898,9 @@ def api_document_item(document_id):
     f = request.files.get("file")
     old_path = row["file_path"]
     if f and f.filename:
-        if not allowed_file(f.filename):
-            return err("Only PDF, JPG, PNG or WEBP files allowed")
+        if not allowed_file(f.filename) or not valid_file_content(f):
+            return err("Only real PDF, JPG, PNG or WEBP files allowed "
+                       "(content must match the type)")
         stored, original = save_upload(f, DOCUMENTS_DIR)
         vals["file_path"] = "uploads/documents/" + stored
         vals["original_name"] = original
@@ -3885,7 +4243,7 @@ def _next_custom_occurrence(remind_at, repeat):
         dt = datetime.fromisoformat(str(remind_at).replace("T", " ")[:19])
     except (ValueError, TypeError):
         return None
-    if repeat in ("daily", "weekly", "monthly"):
+    if repeat in ("daily", "weekly", "monthly", "yearly"):
         today_start = datetime.combine(today_local(), datetime.min.time())
         guard = 0
         while dt < today_start and guard < 1000:
@@ -3893,6 +4251,8 @@ def _next_custom_occurrence(remind_at, repeat):
                 dt += timedelta(days=1)
             elif repeat == "weekly":
                 dt += timedelta(weeks=1)
+            elif repeat == "yearly":
+                dt = datetime.combine(add_months(dt.date(), 12), dt.time())
             else:
                 dt = datetime.combine(add_months(dt.date(), 1), dt.time())
             guard += 1
@@ -4204,6 +4564,45 @@ def telegram_send(chat_id, text, buttons=None):
     return telegram_api("sendMessage", payload)
 
 
+def _central_telegram_state(conn):
+    """Central Telegram: one chat that receives every family reminder.
+
+    Stored in the settings table (no schema migration needed). The chat id
+    itself is never exposed through the API - only enabled/connected.
+    """
+    chat_id = setting_get("central_telegram_chat_id", conn=conn)
+    return {
+        "enabled": setting_get("central_telegram_enabled", "0",
+                               conn=conn) == "1",
+        "connected": bool(chat_id),
+        "chat_id": chat_id or None,
+    }
+
+
+def _central_chat_id(conn):
+    state = _central_telegram_state(conn)
+    if state["enabled"] and state["chat_id"]:
+        return str(state["chat_id"])
+    return None
+
+
+def _dedupe_chats(chats):
+    out, seen = [], set()
+    for chat in chats:
+        if not chat:
+            continue
+        key = str(chat)
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def _send_to_chats(chats, text, buttons=None):
+    for chat in _dedupe_chats(chats):
+        telegram_send(chat, text, buttons)
+
+
 @app.route("/api/telegram/status")
 def api_telegram_status():
     u, e = require_user()
@@ -4218,12 +4617,101 @@ def api_telegram_status():
         rows = conn.execute(
             "SELECT id, name, telegram_chat_id FROM members WHERE id=?",
             (u["member_id"],)).fetchall()
+    central = _central_telegram_state(conn)
     return jsonify({
         "configured": bool(telegram_token(conn)),
+        "central": {"enabled": central["enabled"],
+                    "connected": central["connected"]},
         "members": [{"member_id": r["id"], "name": r["name"],
                      "connected": bool(r["telegram_chat_id"])}
                     for r in rows],
     })
+
+
+@app.route("/api/telegram/central", methods=["PUT", "DELETE"])
+def api_telegram_central():
+    """Admin-only: enable/disable or disconnect Central Telegram."""
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    if request.method == "DELETE":
+        setting_delete("central_telegram_chat_id", conn=conn)
+        setting_delete("central_telegram_connect_code", conn=conn)
+        setting_delete("central_telegram_connect_code_expires", conn=conn)
+        setting_set("central_telegram_enabled", "0", conn=conn)
+    else:
+        enabled = body().get("enabled")
+        if enabled is None:
+            return err("enabled required")
+        # Strict parse: a JSON string "false" must never switch it on.
+        on = enabled is True or enabled == 1 or (
+            isinstance(enabled, str)
+            and enabled.strip().lower() in ("1", "true", "yes", "on"))
+        setting_set("central_telegram_enabled",
+                    "1" if on else "0", conn=conn)
+    central = _central_telegram_state(conn)
+    return jsonify({"central": {"enabled": central["enabled"],
+                                "connected": central["connected"]}})
+
+
+def _new_connect_code(taken):
+    """~43-bit one-time code: FHC-XXXXXX-XXXXXX (hex + digits)."""
+    while True:
+        code = "FHC-%s-%06d" % (secrets.token_hex(3).upper(),
+                                secrets.randbelow(1000000))
+        if code not in taken:
+            return code
+
+
+@app.route("/api/telegram/central/connect-code", methods=["POST"])
+def api_telegram_central_connect_code():
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    # Never collide with a member connect code (handler checks central
+    # first, so a collision would hijack that member's connect).
+    member_codes = {str(r[0]).upper() for r in conn.execute(
+        "SELECT telegram_connect_code FROM members"
+        " WHERE telegram_connect_code IS NOT NULL")}
+    code = _new_connect_code(member_codes)
+    setting_set("central_telegram_connect_code", code, conn=conn)
+    # One-time and short-lived: central chat can act on any dose, so the
+    # code expires 30 minutes after generation.
+    setting_set("central_telegram_connect_code_expires",
+                str(int(time.time()) + 30 * 60), conn=conn)
+    # Generating a code is clear intent to use it: switch central on so the
+    # chat starts receiving reminders as soon as it connects.
+    setting_set("central_telegram_enabled", "1", conn=conn)
+    return jsonify({
+        "code": code,
+        "instructions": "Open your Family Health Central bot in Telegram "
+                        "on the phone that should receive ALL family "
+                        "reminders, tap Start, then send this code: %s"
+                        % code,
+    })
+
+
+@app.route("/api/telegram/central/test", methods=["POST"])
+def api_telegram_central_test():
+    _u, e = require_admin()
+    if e:
+        return e
+    conn = get_db()
+    if not telegram_token(conn):
+        return err("Telegram bot token is not configured")
+    chat_id = _central_telegram_state(conn)["chat_id"]
+    if not chat_id:
+        return err("Central Telegram is not connected yet")
+    result = telegram_send(
+        chat_id,
+        "Test message from Family Health Central. This chat is set up to "
+        "receive all family reminders (medicines, test dues, vaccines, "
+        "pet dues and custom reminders).")
+    if not result:
+        return err("Telegram did not accept the test message", 502)
+    return jsonify({"ok": True})
 
 
 @app.route("/api/telegram/token", methods=["POST", "DELETE"])
@@ -4256,10 +4744,18 @@ def api_telegram_connect_code():
     if not conn.execute("SELECT id FROM members WHERE id=?",
                         (member_id,)).fetchone():
         return err("Member not found", 404)
-    code = "FHC-%s-%04d" % (secrets.token_hex(2).upper(),
-                            secrets.randbelow(10000))
-    conn.execute("UPDATE members SET telegram_connect_code=? WHERE id=?",
-                 (code, member_id))
+    taken = {(setting_get("central_telegram_connect_code",
+                          conn=conn) or "").upper()}
+    taken |= {str(r[0]).upper() for r in conn.execute(
+        "SELECT telegram_connect_code FROM members"
+        " WHERE telegram_connect_code IS NOT NULL AND id<>?",
+        (member_id,))}
+    code = _new_connect_code(taken)
+    # One-time, 30-minute expiry like the central code.
+    conn.execute(
+        "UPDATE members SET telegram_connect_code=?,"
+        " telegram_connect_code_expires=? WHERE id=?",
+        (code, int(time.time()) + 30 * 60, member_id))
     conn.commit()
     return jsonify({
         "code": code,
@@ -4319,6 +4815,7 @@ def _maybe_auto_backup(conn):
 
 
 def _scheduler_tick():
+    cleanup_tmp_uploads()
     conn = connect()
     try:
         _maybe_auto_backup(conn)
@@ -4328,6 +4825,7 @@ def _scheduler_tick():
         hm = now.strftime("%H:%M")
         today_s = now.date().isoformat()
         admin_chat = _admin_chat_id(conn)
+        central_chat = _central_chat_id(conn)
         members = conn.execute(
             "SELECT * FROM members WHERE COALESCE(archived,0)=0").fetchall()
         for member in members:
@@ -4355,12 +4853,14 @@ def _scheduler_tick():
                                 else ""))
                         text = "\n".join(lines)
                         buttons = _dose_buttons(meds, slot, today_s)
-                        if member["telegram_chat_id"]:
-                            telegram_send(member["telegram_chat_id"],
-                                          text, buttons)
-                        if (settings["remind_admin"] and admin_chat
-                                and admin_chat != member["telegram_chat_id"]):
-                            telegram_send(admin_chat, text, buttons)
+                        # Member's own chat + central chat (all family
+                        # reminders) + optional admin copy, deduped so
+                        # one chat never gets the same dose twice.
+                        _send_to_chats(
+                            [member["telegram_chat_id"], central_chat,
+                             admin_chat if settings["remind_admin"]
+                             else None],
+                            text, buttons)
                 # Missed-dose copy to admin, 60 min after slot time.
                 try:
                     slot_dt = datetime.combine(
@@ -4370,8 +4870,9 @@ def _scheduler_tick():
                     continue
                 missed_at = (slot_dt + timedelta(minutes=60)).strftime(
                     "%H:%M")
-                if hm == missed_at and settings["missed_copy_admin"] \
-                        and admin_chat:
+                if hm == missed_at and (central_chat
+                                        or (settings["missed_copy_admin"]
+                                            and admin_chat)):
                     key = "sent:missed:%s:%s:%s" % (member["id"], slot,
                                                     today_s)
                     if not setting_get(key, conn=conn):
@@ -4386,43 +4887,79 @@ def _scheduler_tick():
                                 pending.append(med["name"])
                         if pending:
                             setting_set(key, "1", conn=conn)
-                            telegram_send(
-                                admin_chat,
+                            if central_chat:
+                                recipients = [
+                                    central_chat,
+                                    member["telegram_chat_id"],
+                                    admin_chat
+                                    if settings["missed_copy_admin"]
+                                    else None]
+                            else:
+                                recipients = [admin_chat]
+                            _send_to_chats(
+                                recipients,
                                 "Missed dose: %s has not marked %s (%s) "
                                 "as taken." % (member["name"],
                                                ", ".join(pending), slot))
             # BP / sugar reminder.
             if settings["bp_sugar_reminder"] \
                     and hm == settings["bp_sugar_time"] \
-                    and member["telegram_chat_id"] \
+                    and (member["telegram_chat_id"] or central_chat) \
                     and not _in_quiet_hours(settings, hm):
                 key = "sent:bpsugar:%s:%s" % (member["id"], today_s)
                 if not setting_get(key, conn=conn):
                     setting_set(key, "1", conn=conn)
-                    telegram_send(member["telegram_chat_id"],
-                                  "Reminder for %s: please check and record "
-                                  "BP / sugar." % member["name"])
+                    _send_to_chats(
+                        [member["telegram_chat_id"], central_chat],
+                        "Reminder for %s: please check and record "
+                        "BP / sugar." % member["name"])
         # Daily 08:00 digest of dues (today / overdue).
         if hm == "08:00":
             key = "sent:digest:%s" % today_s
             if not setting_get(key, conn=conn):
                 setting_set(key, "1", conn=conn)
-                for member in members:
-                    if not member["telegram_chat_id"]:
-                        continue
-                    lines = _digest_lines(conn, [member["id"]],
-                                          include_pets=False)
-                    if lines:
-                        telegram_send(member["telegram_chat_id"],
-                                      "Today's health reminders:\n"
+                all_ids = [m["id"] for m in members]
+                family_lines = _digest_lines(conn, all_ids,
+                                             include_pets=True)
+                if central_chat:
+                    # Central on: one digest per chat, widest scope wins
+                    # (family digest beats a member's own digest for the
+                    # same chat, so nobody gets two digests).
+                    sends = {}
+
+                    def queue(chat, header, lines, priority):
+                        if not chat or not lines:
+                            return
+                        chat = str(chat)
+                        if chat not in sends or priority > sends[chat][0]:
+                            sends[chat] = (priority, header, lines)
+
+                    for member in members:
+                        queue(member["telegram_chat_id"],
+                              "Today's health reminders:",
+                              _digest_lines(conn, [member["id"]],
+                                            include_pets=False), 1)
+                    queue(admin_chat, "Family health digest:",
+                          family_lines, 2)
+                    queue(central_chat, "Family health digest:",
+                          family_lines, 2)
+                    for chat, (_prio, header, lines) in sends.items():
+                        telegram_send(chat, header + "\n"
                                       + "\n".join(lines))
-                if admin_chat:
-                    all_ids = [m["id"] for m in members]
-                    lines = _digest_lines(conn, all_ids, include_pets=True)
-                    if lines:
+                else:
+                    for member in members:
+                        if not member["telegram_chat_id"]:
+                            continue
+                        lines = _digest_lines(conn, [member["id"]],
+                                              include_pets=False)
+                        if lines:
+                            telegram_send(member["telegram_chat_id"],
+                                          "Today's health reminders:\n"
+                                          + "\n".join(lines))
+                    if admin_chat and family_lines:
                         telegram_send(admin_chat,
                                       "Family health digest:\n"
-                                      + "\n".join(lines))
+                                      + "\n".join(family_lines))
     finally:
         conn.close()
 
@@ -4476,6 +5013,25 @@ def _digest_lines(conn, member_ids, include_pets):
             lines.append("- %s: %s due %s"
                          % (pet_names.get(r["pet_id"], ""), r["title"],
                             r["next_due"]))
+    # Custom reminders due today / overdue. A member's own digest carries
+    # only their reminders; the family digest (include_pets) carries all,
+    # including pet and whole-family reminders with no member owner.
+    pet_names = {r[0]: r[1] for r in conn.execute("SELECT id,name FROM pets")}
+    for r in conn.execute(
+            "SELECT * FROM custom_reminders WHERE active=1").fetchall():
+        if not include_pets and r["member_id"] not in member_ids:
+            continue
+        nxt = _next_custom_occurrence(r["remind_at"], r["repeat"])
+        if not nxt or nxt.date().isoformat() > today_s:
+            continue
+        if r["member_id"] is not None:
+            who = names.get(r["member_id"], "Family")
+        elif r["pet_id"] is not None:
+            who = pet_names.get(r["pet_id"], "Pet")
+        else:
+            who = "Family"
+        when = nxt.strftime("%Y-%m-%d %H:%M")
+        lines.append("- %s: %s (reminder %s)" % (who, r["title"], when))
     return lines
 
 
@@ -4484,29 +5040,97 @@ def _handle_telegram_message(conn, message):
     text = (message.get("text") or "").strip()
     if not chat_id or not text:
         return
-    m = re.search(r"FHC-[A-Za-z0-9]{4}-\d{4}", text, re.IGNORECASE)
+    m = re.search(r"FHC-[A-Za-z0-9]{4,6}-\d{4,6}", text, re.IGNORECASE)
     if m:
         code = m.group(0).upper()
+        # Brute-force limit: 10 failed code attempts per chat per hour.
+        now = int(time.time())
+        attempt = conn.execute(
+            "SELECT failures, window_start FROM telegram_code_attempts"
+            " WHERE chat_id=?", (chat_id,)).fetchone()
+        if attempt and now - attempt[1] < 3600 and attempt[0] >= 10:
+            telegram_send(chat_id,
+                          "Too many incorrect codes. Wait an hour, then "
+                          "generate a fresh code in Family Health "
+                          "Central and send it here.")
+            return
         member = conn.execute(
             "SELECT * FROM members WHERE UPPER(telegram_connect_code)=?",
             (code,)).fetchone()
-        if member:
+        central_code = setting_get("central_telegram_connect_code",
+                                   conn=conn)
+        central_expires = to_int(setting_get(
+            "central_telegram_connect_code_expires", conn=conn), 0)
+        if central_code and code == central_code.upper() \
+                and central_expires and time.time() > central_expires:
+            setting_delete("central_telegram_connect_code", conn=conn)
+            setting_delete("central_telegram_connect_code_expires",
+                           conn=conn)
+            telegram_send(chat_id,
+                          "That central connect code has expired. "
+                          "Generate a new one in Family Health Central "
+                          "(Reminders -> Telegram) and send it here.")
+        elif central_code and code == central_code.upper():
+            setting_set("central_telegram_chat_id", chat_id, conn=conn)
+            setting_delete("central_telegram_connect_code", conn=conn)
+            setting_delete("central_telegram_connect_code_expires",
+                           conn=conn)
+            setting_set("central_telegram_enabled", "1", conn=conn)
+            conn.execute(
+                "DELETE FROM telegram_code_attempts WHERE chat_id=?",
+                (chat_id,))
+            conn.commit()
+            telegram_send(chat_id,
+                          "Connected as Central Telegram. ALL family "
+                          "reminders - every member's medicines, test "
+                          "dues, vaccines, pet dues and custom reminders "
+                          "- will come here, with Taken / Snooze / Skip "
+                          "buttons for any member.")
+        elif member and member["telegram_connect_code_expires"] \
+                and time.time() <= member["telegram_connect_code_expires"]:
             conn.execute(
                 "UPDATE members SET telegram_chat_id=?,"
-                " telegram_connect_code=NULL WHERE id=?",
+                " telegram_connect_code=NULL,"
+                " telegram_connect_code_expires=NULL WHERE id=?",
                 (chat_id, member["id"]))
+            conn.execute(
+                "DELETE FROM telegram_code_attempts WHERE chat_id=?",
+                (chat_id,))
             conn.commit()
             telegram_send(chat_id,
                           "Connected. Medicine reminders for %s will come "
                           "here." % member["name"])
         else:
+            if member:  # expired member code: clear it
+                conn.execute(
+                    "UPDATE members SET telegram_connect_code=NULL,"
+                    " telegram_connect_code_expires=NULL WHERE id=?",
+                    (member["id"],))
+            now = int(time.time())
+            attempt = conn.execute(
+                "SELECT failures, window_start"
+                " FROM telegram_code_attempts WHERE chat_id=?",
+                (chat_id,)).fetchone()
+            if attempt and now - attempt[1] < 3600:
+                conn.execute(
+                    "UPDATE telegram_code_attempts"
+                    " SET failures=failures+1 WHERE chat_id=?",
+                    (chat_id,))
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO telegram_code_attempts"
+                    "(chat_id,failures,window_start) VALUES(?,1,?)",
+                    (chat_id, now))
+            conn.commit()
             telegram_send(chat_id,
-                          "That code is not valid. Generate a new connect "
-                          "code in Family Health Central and send it here.")
+                          "That code is not valid or has expired. "
+                          "Generate a new connect code in Family Health "
+                          "Central and send it here.")
     elif text.startswith("/start"):
         telegram_send(chat_id,
                       "Welcome to Family Health Central. Send your connect "
-                      "code (looks like FHC-XXXX-1234) to link reminders.")
+                      "code (looks like FHC-XXXXXX-123456) to link "
+                      "reminders. Codes expire in 30 minutes.")
 
 
 def _handle_telegram_callback(conn, callback):
@@ -4529,6 +5153,10 @@ def _handle_telegram_callback(conn, callback):
         allowed = admin_chats | ({str(med_row["owner_chat"])}
                                  if med_row and med_row["owner_chat"]
                                  else set())
+        # Central chat may act on ANY member's dose.
+        central_chat = _central_chat_id(conn)
+        if central_chat:
+            allowed.add(central_chat)
         if not med_row or chat_id not in allowed:
             telegram_api("answerCallbackQuery",
                          {"callback_query_id": callback.get("id"),
@@ -4734,11 +5362,15 @@ def api_prescription_extract(member_id):
         return err("File required")
     if not allowed_file(f.filename):
         return err("Only PDF, JPG, PNG or WEBP files allowed")
+    if not valid_file_content(f):
+        return err("File content does not match its type. Upload a real "
+                   "PDF, JPG, PNG or WEBP file.")
     conn = get_db()
     original = secure_filename(f.filename)
     token = secrets.token_hex(16)
     tmp_path = TMP_DIR / ("%s_%s" % (token, original))
     f.save(str(tmp_path))
+    register_tmp_upload(conn, token, u["id"], member_id, original)
     ext = original.rsplit(".", 1)[1].lower()
     text, source_type, error = extract_text_from_file(tmp_path, ext)
     matched, unmatched, doctor = parse_prescription_text(conn, text)
@@ -4770,16 +5402,14 @@ def api_prescription_save(member_id):
     document_id = None
     token = (d.get("temp_token") or "").strip()
     if token:
-        if not re.fullmatch(r"[0-9a-f]{32}", token):
-            return err("Invalid temp_token")
-        matches = sorted(TMP_DIR.glob(token + "_*"))
-        if not matches:
-            return err("Uploaded file expired, please upload again", 410)
-        src = matches[0]
+        src, e = claim_tmp_upload(conn, token, u, member_id)
+        if e:
+            return e
         original = d.get("original_name") or src.name[len(token) + 1:]
         ext = src.suffix.lstrip(".").lower() or "bin"
         stored = "%s.%s" % (secrets.token_hex(16), ext)
         src.replace(DOCUMENTS_DIR / stored)
+        finish_tmp_upload(conn, token)
         visit = d.get("visit") or {}
         cur = conn.execute(
             "INSERT INTO documents(member_id,pet_id,doc_type,title,"
@@ -5040,11 +5670,43 @@ def create_backup(kind="manual"):
     finally:
         dst.close()
         src.close()
+    # Strip live secrets from the snapshot before zipping: a downloaded
+    # backup must never carry the Telegram bot token, the session
+    # signing key, or pending connect codes. Restore merges the
+    # current token/secret back in. VACUUM purges deleted pages so the
+    # secret bytes do not linger in free space inside the file.
+    snap = sqlite3.connect(str(snapshot))
+    try:
+        snap.execute("PRAGMA secure_delete=ON")
+        snap.execute(
+            "DELETE FROM settings WHERE key IN"
+            " ('telegram_bot_token','secret_key',"
+            "  'central_telegram_connect_code',"
+            "  'central_telegram_connect_code_expires',"
+            "  'telegram_offset')")
+        snap.execute(
+            "UPDATE members SET telegram_connect_code=NULL,"
+            " telegram_connect_code_expires=NULL")
+        for table in ("login_attempts", "tmp_uploads",
+                      "telegram_code_attempts"):
+            try:
+                snap.execute("DELETE FROM %s" % table)
+            except sqlite3.OperationalError:
+                pass
+        snap.commit()
+        snap.execute("VACUUM")
+        snap.commit()
+    finally:
+        snap.close()
     try:
         with zipfile.ZipFile(str(dest), "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("manifest.json", json.dumps({
                 "app": "family-health-central", "kind": kind,
-                "created_at": now_iso(), "version": 1}))
+                "created_at": now_iso(), "version": 2,
+                "secrets_removed": True,
+                "warning": "Contains full family health data. Store "
+                           "safely. Telegram token and session key "
+                           "were removed from this backup."}))
             zf.write(str(snapshot), "family_health.db")
             if UPLOADS_DIR.is_dir():
                 for path in sorted(UPLOADS_DIR.rglob("*")):
@@ -5173,7 +5835,7 @@ def api_backups_restore(name):
             return err("Backup contains unsafe paths")
         if not (entry in ("family_health.db", "manifest.json")
                 or entry.startswith("uploads/")):
-            return err("Backup contains unexpected file: %s" % entry)
+            return err("Backup contains unexpected files")
     check_db = TMP_DIR / ("restore-check-%s.db" % secrets.token_hex(6))
     try:
         check_db.write_bytes(zf.read("family_health.db"))
@@ -5185,8 +5847,8 @@ def api_backups_restore(name):
                 "SELECT name FROM sqlite_master WHERE type='table'")}
         finally:
             probe.close()
-    except Exception as exc:
-        return err("Backup database could not be read: %s" % exc)
+    except Exception:
+        return err("Backup database could not be read")
     finally:
         try:
             check_db.unlink()
@@ -5196,6 +5858,11 @@ def api_backups_restore(name):
         return err("Backup database failed integrity check")
     if not {"users", "members", "reports"}.issubset(tables):
         return err("Backup database is missing required tables")
+    # Capture current secrets: stripped backups (new) get them merged
+    # back so Telegram + sessions keep working; old backups that still
+    # contain their own token/secret keep theirs.
+    current_token = setting_get("telegram_bot_token")
+    current_secret = setting_get("secret_key")
     # Safety backup of current state first.
     safety = create_backup("pre-restore")
     # Close this request's DB connection before replacing the file.
@@ -5225,6 +5892,10 @@ def api_backups_restore(name):
         shutil.rmtree(old_uploads, ignore_errors=True)
     zf.close()
     init_db()
+    if current_token and not setting_get("telegram_bot_token"):
+        setting_set("telegram_bot_token", current_token)
+    if current_secret and not setting_get("secret_key"):
+        setting_set("secret_key", current_secret)
     session.clear()
     return jsonify({"ok": True, "restored": name,
                     "pre_restore_backup": safety["name"],

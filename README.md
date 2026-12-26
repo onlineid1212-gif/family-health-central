@@ -27,7 +27,12 @@ messages (medicine name + time) if you enable them.
   warnings, stock counts with low-stock alerts, current/past history.
 - **Reminders on Telegram:** dose reminders with Taken/Snooze/Skip buttons
   in Telegram, test-due, doctor visit, refill and pet due reminders,
-  adherence tracking, per-member settings and quiet hours.
+  adherence tracking, per-member settings and quiet hours. **Central
+  Telegram** option: connect one phone to receive ALL family reminders
+  (every member's doses with working buttons, missed doses, daily digest
+  with test dues, vaccine boosters, pet dues and custom reminders) while
+  members can still connect their own Telegram for their own copy — the
+  same phone never gets a reminder twice.
 - **Human vaccinations:** per-member vaccine log (flu, tetanus/TT,
   hepatitis, typhoid and 16 more quick-picks, custom names allowed) with
   dose, date given, next-due/booster date (auto-suggested intervals,
@@ -56,5 +61,13 @@ up. Updates never touch it.
 - No cloud, no analytics, no external fonts/CDN. Works offline on LAN.
 - OCR and parsing run inside the container.
 - Telegram token is stored server-side only and never sent to the browser.
+- Backups have the Telegram token, session key and connect codes removed
+  before zipping (restore merges the current ones back), but a backup
+  still contains full family health data — store it safely. Backup zips
+  are not passphrase-encrypted.
+- **Never port-forward port 8090 to the internet.** Use it on your home
+  LAN or through Tailscale (encrypted) only; the app itself serves plain
+  HTTP for LAN use. Login is rate-limited, sessions last 7 days, and the
+  container app process runs as a non-root user.
 - Flags show values outside the lab's own reference range only. This app
   organises records; it does not diagnose or suggest medicine changes.

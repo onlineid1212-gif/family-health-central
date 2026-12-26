@@ -59,6 +59,11 @@ Then reinstall from the app tile (Manage → Save).
 3. Each member: app shows a one-time connect code → member opens your
    bot in Telegram, taps **Start**, sends the code. Done — dose reminders
    arrive with Taken/Snooze/Skip buttons.
+4. **One phone for everything (optional):** Reminders → Telegram →
+   **Central Telegram** → Connect central phone → send the one-time code
+   (valid 30 minutes) to the bot from that phone. It then receives all
+   family reminders; members can still connect their own Telegram too.
+   Use Send test message to verify, toggle off or Disconnect anytime.
 
 ## Updates
 
@@ -70,4 +75,16 @@ is untouched by updates.
 ## Backup
 
 In the app (admin): **More → Backup** downloads a zip of database +
-uploads. Also copy the ZimaOS `data` folder somewhere safe monthly.
+uploads. Telegram token / session key / connect codes are removed from
+the zip, but it still contains full family health data — store it
+safely (it is not passphrase-encrypted). Also copy the ZimaOS `data`
+folder somewhere safe monthly.
+
+## Security notes
+
+- **Never port-forward 8090** on your router. Access at home on LAN, or
+  from outside only via Tailscale (encrypted). The app serves plain
+  HTTP, which is fine on LAN/Tailscale but not on the open internet.
+- Passwords must be at least 10 characters; 5 wrong logins lock that
+  username from that device for 15 minutes.
+- Telegram connect codes (member and central) expire in 30 minutes.
